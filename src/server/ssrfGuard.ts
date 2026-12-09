@@ -1,5 +1,6 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { normalizeDomain } from '../core/scanners/dns.ts';
 
 export interface SafeResolvedTarget {
   url: URL;
@@ -22,6 +23,50 @@ export function allowedPorts(): number[] {
     .map((p) => Number(p.trim()))
     .filter((p) => Number.isInteger(p) && p > 0 && p < 65536);
   return [...new Set([...DEFAULT_PORTS, ...extra])];
+}
+
+/**
+ * The sites Website and Domain scans may reach when GARDA_ALLOWED_HOSTS is set: each domain in the
+ * comma-separated list and every subdomain of it. Null when the setting is empty, which leaves every
+ * public site open. A leading "*." is read as the domain itself; anything that is not a domain
+ * name is an error, so a typo cannot quietly narrow or widen the list.
+ */
+export function allowedHosts(): string[] | null {
+  const entries = (process.env.GARDA_ALLOWED_HOSTS ?? '')
+    .split(',')
+    .map((h) => h.trim())
+    .filter(Boolean);
+  if (entries.length === 0) return null;
+  const domains = entries.map((entry) => {
+    try {
+      return normalizeDomain(entry.replace(/^\*\./, ''));
+    } catch {
+      throw new Error(`GARDA_ALLOWED_HOSTS lists "${entry.slice(0, 100)}", which is not a domain name.`);
+    }
+  });
+  return [...new Set(domains)];
+}
+
+/** True when `host` is on the list or a subdomain of a name on it. With a list, an IP address never is. */
+export function hostAllowed(host: string, list: string[] | null = allowedHosts()): boolean {
+  if (!list) return true;
+  const name = host
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+  return !net.isIP(name) && list.some((d) => name === d || name.endsWith(`.${d}`));
+}
+
+/** Refuses a host GARDA_ALLOWED_HOSTS leaves out, naming the sites this server may scan. */
+export function assertHostAllowed(host: string): void {
+  const list = allowedHosts();
+  if (list && !hostAllowed(host, list)) {
+    const name = host
+      .toLowerCase()
+      .replace(/^\[|\]$/g, '')
+      .replace(/\.+$/, '');
+    throw new TargetRejectedError(`This server scans only ${list.join(', ')} and their subdomains. ${name} is not one of them.`);
+  }
 }
 
 function ipv4ToInt(ip: string): number | null {
@@ -158,6 +203,7 @@ export function normalizeAndValidateTargetUrl(rawInput: string): URL {
     throw new TargetRejectedError('Private, loopback and metadata addresses cannot be scanned.');
   }
   if (!net.isIP(host) && !host.includes('.')) throw new TargetRejectedError('Enter a fully qualified hostname.');
+  assertHostAllowed(host);
   return parsed;
 }
 

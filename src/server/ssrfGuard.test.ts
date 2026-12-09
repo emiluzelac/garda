@@ -1,22 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
-import { allowedPorts, isPrivateOrReservedIp, normalizeAndValidateTargetUrl, resolveSafeTargetUrl, TargetRejectedError } from './ssrfGuard.ts';
+import { allowedHosts, allowedPorts, hostAllowed, isPrivateOrReservedIp, normalizeAndValidateTargetUrl, resolveSafeTargetUrl, TargetRejectedError } from './ssrfGuard.ts';
 
 const PRIVATE_MESSAGE = /Private, loopback and metadata addresses cannot be scanned\./;
 
-/** Runs `fn` with GARDA_ALLOWED_PORTS set, restoring the old value afterwards. */
-function withAllowedPorts<T>(value: string | undefined, fn: () => T): T {
-  const before = process.env.GARDA_ALLOWED_PORTS;
-  if (value === undefined) delete process.env.GARDA_ALLOWED_PORTS;
-  else process.env.GARDA_ALLOWED_PORTS = value;
+/** Runs `fn` with an environment variable set (or unset), restoring the old value afterwards. */
+function withEnv<T>(name: string, value: string | undefined, fn: () => T): T {
+  const before = process.env[name];
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
   try {
     return fn();
   } finally {
-    if (before === undefined) delete process.env.GARDA_ALLOWED_PORTS;
-    else process.env.GARDA_ALLOWED_PORTS = before;
+    if (before === undefined) delete process.env[name];
+    else process.env[name] = before;
   }
 }
+
+const withAllowedPorts = <T>(value: string | undefined, fn: () => T): T => withEnv('GARDA_ALLOWED_PORTS', value, fn);
+const withAllowedHosts = <T>(value: string | undefined, fn: () => T): T => withEnv('GARDA_ALLOWED_HOSTS', value, fn);
 
 test('isPrivateOrReservedIp blocks loopback, private, link-local, metadata, and invalid IPs', () => {
   assert.equal(isPrivateOrReservedIp('127.0.0.1'), true);
@@ -273,4 +276,67 @@ test('resolveSafeTargetUrl checks the URL before any lookup', async (t) => {
   await assert.rejects(resolveSafeTargetUrl('http://localhost/'), /Local and internal hostnames/);
   await assert.rejects(resolveSafeTargetUrl('http://[::1]/'), PRIVATE_MESSAGE);
   assert.equal(lookup.mock.callCount(), 0);
+});
+
+test('without GARDA_ALLOWED_HOSTS every public site stays open', () => {
+  for (const value of [undefined, '', ' , ']) {
+    withAllowedHosts(value, () => {
+      assert.equal(allowedHosts(), null);
+      assert.equal(hostAllowed('anything.example.org'), true);
+      assert.equal(normalizeAndValidateTargetUrl('https://anything.example.org/').hostname, 'anything.example.org');
+      assert.equal(normalizeAndValidateTargetUrl('https://93.184.216.34/').hostname, '93.184.216.34');
+    });
+  }
+});
+
+test('GARDA_ALLOWED_HOSTS lets scans reach the listed domains and their subdomains, nothing else', () => {
+  withAllowedHosts(' Example.com, *.other.example.org , https://third.test/path,example.com.', () => {
+    assert.deepEqual(allowedHosts(), ['example.com', 'other.example.org', 'third.test']);
+    for (const host of ['example.com', 'www.example.com', 'a.b.example.com', 'EXAMPLE.COM.', 'other.example.org', 'mail.third.test']) {
+      assert.equal(hostAllowed(host), true, host);
+    }
+    for (const host of ['notexample.com', 'example.com.evil.test', 'example.org', 'example.org.', 'third.test.example.net', '93.184.216.34', '[2606:4700::1111]']) {
+      assert.equal(hostAllowed(host), false, host);
+    }
+    assert.equal(normalizeAndValidateTargetUrl('https://www.example.com/path').hostname, 'www.example.com');
+    const refused = /^This server scans only example\.com, other\.example\.org, third\.test and their subdomains\. (\S+) is not one of them\.$/;
+    assert.throws(
+      () => normalizeAndValidateTargetUrl('https://example.net/'),
+      (err: Error) => err instanceof TargetRejectedError && refused.exec(err.message)?.[1] === 'example.net'
+    );
+    assert.throws(
+      () => normalizeAndValidateTargetUrl('https://Example.NET./'),
+      (err: Error) => refused.exec(err.message)?.[1] === 'example.net'
+    );
+    assert.throws(
+      () => normalizeAndValidateTargetUrl('https://93.184.216.34/'),
+      (err: Error) => refused.exec(err.message)?.[1] === '93.184.216.34'
+    );
+    // The address guard's own refusals still come first and keep their words.
+    assert.throws(() => normalizeAndValidateTargetUrl('http://127.0.0.1'), PRIVATE_MESSAGE);
+    assert.throws(() => normalizeAndValidateTargetUrl('http://localhost'), /Local and internal hostnames/);
+  });
+});
+
+test('a GARDA_ALLOWED_HOSTS entry that is not a domain name is an error, never skipped', () => {
+  for (const entry of ['not a domain', '10.0.0.1', 'example', '*']) {
+    withAllowedHosts(`example.com, ${entry}`, () => {
+      assert.throws(() => allowedHosts(), { message: `GARDA_ALLOWED_HOSTS lists "${entry}", which is not a domain name.` }, entry);
+    });
+  }
+});
+
+test('resolveSafeTargetUrl refuses a site off GARDA_ALLOWED_HOSTS before any lookup', async (t) => {
+  const before = process.env.GARDA_ALLOWED_HOSTS;
+  process.env.GARDA_ALLOWED_HOSTS = 'example.com';
+  t.after(() => {
+    if (before === undefined) delete process.env.GARDA_ALLOWED_HOSTS;
+    else process.env.GARDA_ALLOWED_HOSTS = before;
+  });
+  const lookup = t.mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
+  await assert.rejects(resolveSafeTargetUrl('https://example.org/'), /example\.org is not one of them/);
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.equal((await resolveSafeTargetUrl('https://www.example.com/')).resolvedIp, '93.184.216.34');
+  await assert.rejects(resolveSafeTargetUrl('https://example.org/'), /example\.org is not one of them/, 'still set after the lookup');
+  assert.equal(lookup.mock.callCount(), 1);
 });

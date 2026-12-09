@@ -283,6 +283,56 @@ test('a security.txt redirect to a private address is refused and not checked', 
   assertReplayMatchesLive(toPrivate);
 });
 
+/** Sets GARDA_ALLOWED_HOSTS for the rest of the test. */
+function allowOnly(t: TestContext, hosts: string): void {
+  const before = process.env.GARDA_ALLOWED_HOSTS;
+  process.env.GARDA_ALLOWED_HOSTS = hosts;
+  t.after(() => {
+    if (before === undefined) delete process.env.GARDA_ALLOWED_HOSTS;
+    else process.env.GARDA_ALLOWED_HOSTS = before;
+  });
+}
+
+const OFF_THE_LIST = 'This server scans only example.com and their subdomains. other.example.org is not one of them.';
+
+test('with GARDA_ALLOWED_HOSTS, a redirect to a site off the list ends the scan before anything reaches it', withServers, async (t) => {
+  allowOnly(t, 'example.com');
+  const s = await scan(
+    t,
+    'https://example.com/',
+    site((host, p, scheme) => (host === 'example.com' && scheme === 'https' && p === '/' ? { status: 301, headers: { Location: 'https://other.example.org/' } } : undefined))
+  );
+  assert.equal(s.record.status, 'failed');
+  assert.equal(s.record.error, OFF_THE_LIST);
+  const resolve = step(s.record, 'Resolve other.example.org');
+  assert.equal(resolve.status, 'error');
+  assert.equal(resolve.detail, OFF_THE_LIST);
+  assert.equal(
+    s.hits.some((h) => h.includes('other.example.org')),
+    false
+  );
+  assertReplayMatchesLive(s);
+});
+
+test('with GARDA_ALLOWED_HOSTS, a security.txt redirect off the list is not followed and not checked', withServers, async (t) => {
+  allowOnly(t, 'example.com');
+  const s = await scan(
+    t,
+    'https://example.com/',
+    site((host, p) =>
+      host === 'example.com' && p === '/.well-known/security.txt' ? { status: 302, headers: { Location: 'https://other.example.org/.well-known/security.txt' } } : undefined
+    )
+  );
+  assert.equal(s.record.status, 'finished');
+  const c = check(s.record, 'security.txt');
+  assert.equal(c.status, 'not-checked');
+  assert.equal(c.note, OFF_THE_LIST);
+  assert.equal(
+    s.hits.some((h) => h.includes('other.example.org')),
+    false
+  );
+});
+
 test('a security.txt redirect to a port outside the allowed list is refused and not checked', withServers, async (t) => {
   const s = await scan(
     t,

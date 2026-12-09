@@ -287,6 +287,7 @@ registrar's DNSSEC settings.
 - Mail servers: the first five by preference. Name servers: the first six, by IPv4 address.
 - MTA-STS: the TXT record only, not the policy file.
 - The whole scan stops after 45 seconds.
+- A server that sets `GARDA_ALLOWED_HOSTS` scans only the domains on it and their subdomains.
 
 ## What leaves your browser or server
 

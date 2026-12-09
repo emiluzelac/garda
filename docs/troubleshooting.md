@@ -220,23 +220,24 @@ with the repository checks and without the dependency checks; run it again.
 ## The Website scan
 
 The address guard keeps a Website scan from reaching your own network or the cloud's internal
-services. Garda checks the address before the scan starts, so the first seven messages below
+services. Garda checks the address before the scan starts, so the first eight messages below
 appear in the New scan dialog. It resolves the name once the scan runs, so the last two appear as
 the reason a scan failed. A redirect is checked the same way, and one that the guard refuses fails
 the scan with the same message. A `security.txt` redirect the guard refuses does not fail the
 scan: the `security.txt` check is marked not checked, with the guard's message.
 
-| Message                                                                                         | What it means                                                                          |
-| ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| "Enter a valid http:// or https:// URL."                                                        | The text is not an address                                                             |
-| "Only http:// and https:// targets can be scanned."                                             | The address has another scheme, such as `ftp://`                                       |
-| "URLs with embedded credentials are not allowed."                                               | The address holds a user name or password (`user:secret@`). Remove it                  |
-| "Port 9000 is not allowed. Allowed: 80, 443, 8080, 8443 (set GARDA_ALLOWED_PORTS to add more)." | The port is not on the list. Add it with `GARDA_ALLOWED_PORTS`                         |
-| "Local and internal hostnames cannot be scanned."                                               | The name is `localhost` or ends in `.localhost`, `.local`, `.internal` or `.home.arpa` |
-| "Private, loopback and metadata addresses cannot be scanned."                                   | The address is an IP address in a private or reserved range                            |
-| "Enter a fully qualified hostname."                                                             | The name has no dot, such as `intranet`                                                |
-| "example.com does not resolve."                                                                 | The server's resolver found no address for the name                                    |
-| "example.com resolves to a private or internal address, which cannot be scanned."               | At least one of the name's addresses is private or reserved                            |
+| Message                                                                                         | What it means                                                                              |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| "Enter a valid http:// or https:// URL."                                                        | The text is not an address                                                                 |
+| "Only http:// and https:// targets can be scanned."                                             | The address has another scheme, such as `ftp://`                                           |
+| "URLs with embedded credentials are not allowed."                                               | The address holds a user name or password (`user:secret@`). Remove it                      |
+| "Port 9000 is not allowed. Allowed: 80, 443, 8080, 8443 (set GARDA_ALLOWED_PORTS to add more)." | The port is not on the list. Add it with `GARDA_ALLOWED_PORTS`                             |
+| "Local and internal hostnames cannot be scanned."                                               | The name is `localhost` or ends in `.localhost`, `.local`, `.internal` or `.home.arpa`     |
+| "Private, loopback and metadata addresses cannot be scanned."                                   | The address is an IP address in a private or reserved range                                |
+| "Enter a fully qualified hostname."                                                             | The name has no dot, such as `intranet`                                                    |
+| "This server scans only example.com and their subdomains. example.net is not one of them."      | The server's `GARDA_ALLOWED_HOSTS` leaves the site out. A Domain scan gets the same answer |
+| "example.com does not resolve."                                                                 | The server's resolver found no address for the name                                        |
+| "example.com resolves to a private or internal address, which cannot be scanned."               | At least one of the name's addresses is private or reserved                                |
 
 The last message also appears when a site redirects to such a name, and when the server's own
 resolver answers your public names with private addresses, as many office networks do. Point the

@@ -2,6 +2,7 @@ import 'dotenv/config';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from './src/server/app.ts';
+import { allowedHosts } from './src/server/ssrfGuard.ts';
 
 /**
  * Garda's server. In development (`npm run dev`) Vite serves the client with hot reload; the
@@ -21,6 +22,8 @@ function publicUrl(): URL | null {
 }
 
 async function main(): Promise<void> {
+  // Read once here so a GARDA_ALLOWED_HOSTS entry that is not a domain name stops the start.
+  const hosts = allowedHosts();
   // The bundle sits in dist/, beside client/ and agent/; tsx runs this file from the repo root.
   const dist = production ? here : path.resolve(here, 'dist');
   const garda = await createServer({
@@ -42,6 +45,7 @@ async function main(): Promise<void> {
 
   garda.server.listen(port, host, () => {
     console.log(`Garda is listening on http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
+    if (hosts) console.log(`Website and Domain scans may reach ${hosts.join(', ')} and their subdomains only.`);
     if (garda.setupCode) {
       console.log('');
       console.log('No passcode is set yet. Open Garda and enter this one-time setup code:');

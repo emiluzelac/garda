@@ -211,7 +211,9 @@ network and off the cloud's internal services. A scan is refused when:
 - the host is `localhost`, ends in `.localhost`, `.local`, `.internal` or `.home.arpa`, or is a
   single name without a dot;
 - the host's name does not resolve, or the host or any address its name resolves to is in one
-  of the ranges below.
+  of the ranges below;
+- `GARDA_ALLOWED_HOSTS` is set and the host is not a domain on it or a subdomain of one. See
+  [Scanning only your own sites](self-hosting.md#scanning-only-your-own-sites).
 
 | Range                                                                | What it is                                                       |
 | -------------------------------------------------------------------- | ---------------------------------------------------------------- |
@@ -244,7 +246,7 @@ host keeps the checked address and has its scheme and port checked again. The re
 `http://<host>/` and the redirects of the `security.txt` request go through the same check.
 
 No setting lets a scan reach a private or internal address. `GARDA_ALLOWED_PORTS` only adds
-ports.
+ports, and `GARDA_ALLOWED_HOSTS` only takes sites away.
 
 ### Security headers
 

@@ -228,7 +228,9 @@ with its own message:
 
 The ecosystem is optional for an Advisories scan. Then the scan type checks what the field says,
 with messages such as `Enter a GitHub repository as owner/name, for example expressjs/express.`
-and `Private, loopback and metadata addresses cannot be scanned.` A website whose name resolves to
+and `Private, loopback and metadata addresses cannot be scanned.` A server that sets
+`GARDA_ALLOWED_HOSTS` refuses Website and Domain scans of other sites the same way:
+`This server scans only example.com and their subdomains. example.net is not one of them.` A website whose name resolves to
 a private address is refused inside the scan instead, which then fails. When four scans are
 already running, the server answers 429 with `4 scans are already running. Wait for one to
 finish.` Machine scans do not count toward the four.

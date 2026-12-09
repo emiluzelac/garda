@@ -255,3 +255,21 @@ test('a refused agent scan leaves the token as it was: no last-seen change, no a
   assert.equal(after.lastSeenIso, before.lastSeenIso);
   assert.equal(changed, 3);
 });
+
+test('with GARDA_ALLOWED_HOSTS, Website and Domain scans of other sites are refused before they start', async (t) => {
+  const before = process.env.GARDA_ALLOWED_HOSTS;
+  process.env.GARDA_ALLOWED_HOSTS = 'example.com';
+  t.after(() => {
+    if (before === undefined) delete process.env.GARDA_ALLOWED_HOSTS;
+    else process.env.GARDA_ALLOWED_HOSTS = before;
+  });
+  const { garda, base } = await start(config(await tempDir(t)));
+  t.after(() => garda.close());
+  const cookie = await signIn(base);
+  const refused = (host: string) => ({ status: 400, body: { error: `This server scans only example.com and their subdomains. ${host} is not one of them.` } });
+  assert.deepEqual(await post(base, '/api/scans', { type: 'web', url: 'https://example.org/' }, { cookie }), refused('example.org'));
+  assert.deepEqual(await post(base, '/api/scans', { type: 'dns', domain: 'example.org' }, { cookie }), refused('example.org'));
+  assert.deepEqual(await post(base, '/api/scans', { type: 'dns', domain: 'https://notexample.com/' }, { cookie }), refused('notexample.com'));
+  const list = (await (await fetch(`${base}/api/scans`, { headers: { cookie } })).json()) as { scans: unknown[] };
+  assert.deepEqual(list.scans, [], 'nothing started');
+});

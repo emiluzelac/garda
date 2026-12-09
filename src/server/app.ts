@@ -28,7 +28,7 @@ import {
   verifySession,
 } from './auth.ts';
 import { Jobs, newScanId, type ServerMessage } from './jobs.ts';
-import { normalizeAndValidateTargetUrl, TargetRejectedError } from './ssrfGuard.ts';
+import { assertHostAllowed, normalizeAndValidateTargetUrl, TargetRejectedError } from './ssrfGuard.ts';
 import { isScanId, LimitError, Store } from './store.ts';
 import { runWebTargetAudit } from './webScanner.ts';
 
@@ -309,6 +309,7 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
       }
       const request = parseScanRequest(req.body);
       if (request.type === 'web') normalizeAndValidateTargetUrl(request.url);
+      if (request.type === 'dns') assertHostAllowed(request.domain);
       const id = newScanId(request.type);
       await jobs.start(id, ({ onEvent, signal }) =>
         request.type === 'web'

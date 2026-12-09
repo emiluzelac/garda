@@ -55,6 +55,7 @@ metadata service:
 | A private or reserved IP address                                                     | "Private, loopback and metadata addresses cannot be scanned."                                   |
 | A name with no dot, such as `intranet`                                               | "Enter a fully qualified hostname."                                                             |
 | An address longer than 2,048 characters                                              | "The URL is too long."                                                                          |
+| A site the server's `GARDA_ALLOWED_HOSTS` leaves out                                 | "This server scans only example.com and their subdomains. example.net is not one of them."      |
 | A name that does not resolve                                                         | "example.com does not resolve."                                                                 |
 | A name with any private or reserved address                                          | "example.com resolves to a private or internal address, which cannot be scanned."               |
 
@@ -81,6 +82,10 @@ commas. Ports 80, 443, 8080 and 8443 stay allowed:
 ```sh
 GARDA_ALLOWED_PORTS=3000,9443
 ```
+
+To keep a server to your own sites, list your domains in `GARDA_ALLOWED_HOSTS`. Every other site
+is refused, and a redirect that leaves the list ends the scan: see
+[Scanning only your own sites](../self-hosting.md#scanning-only-your-own-sites).
 
 ## What Garda looks up
 
@@ -464,6 +469,7 @@ or redirect to it in three steps or fewer, each to an `https://` address.
   separately.
 - security.txt: up to three redirects, to `https://` addresses only.
 - Public addresses only, on ports 80, 443, 8080 and 8443 unless `GARDA_ALLOWED_PORTS` adds more.
+- Only the domains in `GARDA_ALLOWED_HOSTS` and their subdomains, when the server sets it.
 - Each request and handshake gives up after 8 seconds without an answer, and the whole scan stops
   after 45 seconds.
 - A server runs up to four scans at a time.

@@ -95,6 +95,7 @@ Every setting is an environment variable. `.env.example` lists them with notes.
 | `GARDA_PUBLIC_URL`    |                   | The address people use; the agent download is built for it                                                                    |
 | `GARDA_TRUST_PROXY`   | `0`               | `1` behind your own reverse proxy                                                                                             |
 | `GARDA_ALLOWED_PORTS` |                   | Ports website scans may use beyond 80, 443, 8080 and 8443, comma-separated                                                    |
+| `GARDA_ALLOWED_HOSTS` |                   | The only domains Website and Domain scans may reach, each with its subdomains, comma-separated. Empty means any public site   |
 | `GITHUB_TOKEN`        |                   | Optional GitHub token: 5,000 API requests an hour instead of 60, and repository scans of the private repositories it can read |
 | `GARDA_CONTACT`       |                   | Optional email address or URL added to the User-Agent of the server's API requests                                            |
 
@@ -105,8 +106,9 @@ multicast or cloud-metadata range. Garda resolves each host once, refuses it if 
 addresses is not public, and then connects to that checked address only, so a DNS answer that
 changes between lookups cannot point a scan into your network. Every redirect is checked the
 same way. Garda only reads: it sends `GET` requests and TLS handshakes, and its User-Agent says
-what it is. [Security and privacy](docs/security.md) lists everything Garda sends, scan type by
-scan type.
+what it is. To keep a server to your own sites, list your domains in `GARDA_ALLOWED_HOSTS`:
+every other site is refused, and a redirect that leaves the list ends the scan.
+[Security and privacy](docs/security.md) lists everything Garda sends, scan type by scan type.
 
 ## The machine agent
 

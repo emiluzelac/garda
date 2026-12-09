@@ -102,6 +102,7 @@ file in the folder the server starts in; a variable set in the environment wins 
 | `GARDA_PUBLIC_URL`    | none      | The address people use, such as `https://garda.example.com`. It must start with `http://` or `https://`. See [Behind a reverse proxy](#behind-a-reverse-proxy)                                                       |
 | `GARDA_TRUST_PROXY`   | `0`       | `1` makes Garda read the client's address and scheme from the `X-Forwarded-For` and `X-Forwarded-Proto` headers your proxy sets. Any other value leaves this off                                                     |
 | `GARDA_ALLOWED_PORTS` | none      | More ports a Website scan may reach, comma-separated. See [Website scan ports](#website-scan-ports)                                                                                                                  |
+| `GARDA_ALLOWED_HOSTS` | none      | The only domains Website and Domain scans may reach, each with its subdomains, comma-separated. See [Scanning only your own sites](#scanning-only-your-own-sites)                                                    |
 | `GITHUB_TOKEN`        | none      | A GitHub token for Repository and Advisories scans. See [GitHub token](#github-token)                                                                                                                                |
 | `GARDA_CONTACT`       | none      | An email address or URL, cut to 120 characters, added to the User-Agent of the server's requests to OSV.dev, deps.dev, GitHub, Google Public DNS and the package registries. Some APIs ask automated clients for one |
 | `NODE_ENV`            | none      | `production` serves the built app; anything else starts the development server. `npm start` and the Docker image set it to `production`                                                                              |
@@ -327,6 +328,30 @@ GARDA_ALLOWED_PORTS=8000,9443
 Each entry must be a number from 1 to 65535; anything else is ignored. The default ports stay
 allowed. No setting lets a scan reach a private or internal address: see
 [Security and privacy](security.md).
+
+## Scanning only your own sites
+
+A Website scan connects to the site it is given, from your server's internet address. To keep a
+server from scanning anyone else's site, list your domains:
+
+```sh
+GARDA_ALLOWED_HOSTS=example.com,example.org
+```
+
+Each domain covers every name under it: `example.com` allows `www.example.com` and
+`api.example.com`, and not `notexample.com`. Every other site is refused before a request goes
+out, and so is an IP address, which is never on the list. The New scan dialog shows the reason:
+"This server scans only example.com, example.org and their subdomains. example.net is not one of
+them." A redirect to a site off the list ends the scan at that step, and a `security.txt`
+redirect off the list leaves that check not checked.
+
+Domain scans are held to the same list, although they only ask Google Public DNS and never
+contact the domain. Lockfile, Package, Repository and Advisories scans are not limited: they call
+the public APIs in [Security and privacy](security.md), not your sites.
+
+A leading `*.` is read as the domain itself. An entry that is not a domain name stops the server
+from starting, so a typo cannot quietly change the list. When the list is set, the server's log
+names it at start.
 
 ## Stopping and upgrading
 
