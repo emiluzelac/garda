@@ -1,0 +1,22 @@
+Garda
+Copyright (c) 2026 Emil Uzelac. Released under the MIT License (see LICENSE).
+
+Garda's own code is MIT. It ships with these works under their own licenses:
+
+Icons
+  Solar Icons by 480 Design, https://solar-icons.vercel.app
+  Used through @emiluzelac/icona (React components generated from the Solar set).
+  Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0),
+  https://creativecommons.org/licenses/by/4.0/
+  Changes: none to the artwork; the icons are drawn as React components.
+
+Fonts (public/fonts)
+  Manrope, Copyright 2019 The Manrope Project Authors (https://github.com/sharanda/manrope)
+  Martian Mono, Copyright 2020 The Martian Mono Project Authors (https://github.com/evilmartians/mono)
+  Both under the SIL Open Font License 1.1; the license texts are in public/fonts/.
+
+The Garda name, mark and logo identify this project. The MIT License covers the code, not the
+right to present another project as Garda.
+
+Vulnerability and package data come from OSV (https://osv.dev), deps.dev and GitHub's APIs at the
+time a scan runs, each under its own terms. Garda bundles none of it.

@@ -1,0 +1,47 @@
+name: CI
+
+# Runs in a disposable VM on the estate's CI host: types, formatting and unit tests, then both
+# builds (the self-hosted server and the static browser build) and a boot of the server build.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  check:
+    name: Check, build, boot
+    runs-on: [self-hosted, linux, x64, iam-ci-isolated]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - name: Types, formatting, unit tests
+        run: npm run check
+      - name: Server build
+        run: npm run build
+      - name: Browser build
+        run: npm run build:demo
+      - name: The server build starts and answers
+        run: |
+          export GARDA_DATA_DIR="$RUNNER_TEMP/garda-data" GARDA_PASSCODE=ci-passcode-0123 PORT=3999 HOST=127.0.0.1
+          npm start > "$RUNNER_TEMP/garda.log" 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3999/api/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:3999/api/health | grep -q '"service":"garda"'
+          curl -fsS -o /dev/null http://127.0.0.1:3999/
+          curl -fsS -o /dev/null http://127.0.0.1:3999/favicon.svg
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3999/api/scans)" = 401
+          kill %1

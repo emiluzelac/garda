@@ -1,0 +1,243 @@
+import { type MouseEvent, useEffect, useId, useRef } from 'react';
+import type { Finding, ScanRecord, Step } from '../../core/types.ts';
+import { CheckBadge, SeverityBadge, StateBadge } from '../icons.tsx';
+import { KIND_COLOR } from '../palette.ts';
+import { Rich } from '../text.tsx';
+import { CloseButton } from './Modal.tsx';
+import { formatMs, KIND_LABEL, type Layout } from '../timeline.ts';
+
+export type DrawerTarget = { kind: 'finding'; id: string } | { kind: 'step'; id: string };
+
+interface DrawerProps {
+  scan: ScanRecord | null;
+  layout: Layout | null;
+  target: DrawerTarget | null;
+  onClose: () => void;
+}
+
+/** The steps from the scan's start down to this one: how Garda got there. */
+function lineage(scan: ScanRecord, stepId: string): Step[] {
+  const byId = new Map(scan.steps.map((s) => [s.id, s]));
+  const chain: Step[] = [];
+  let cur = byId.get(stepId);
+  while (cur && chain.length < 64) {
+    chain.unshift(cur);
+    cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+  }
+  return chain;
+}
+
+const STATUS_WORD: Record<Step['status'], { state: 'ok' | 'watch' | 'problem' | 'nodata'; word: string }> = {
+  running: { state: 'watch', word: 'IN FLIGHT' },
+  ok: { state: 'ok', word: 'OK' },
+  finding: { state: 'problem', word: 'FINDING' },
+  skipped: { state: 'nodata', word: 'SKIPPED' },
+  error: { state: 'problem', word: 'ERROR' },
+};
+
+function Chain({ scan, stepId }: { scan: ScanRecord; stepId: string }) {
+  const steps = lineage(scan, stepId);
+  return (
+    <section>
+      <h2>How Garda got here</h2>
+      <ol className="g-chain">
+        {steps.map((s) => (
+          <li key={s.id}>
+            <span>T+{formatMs(s.startMs)}</span>
+            <span className="g-chain-k" style={{ color: KIND_COLOR[s.kind] }}>
+              {KIND_LABEL[s.kind]}
+            </span>
+            <span>{s.label}</span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function FindingBody({ scan, finding, titleId }: { scan: ScanRecord; finding: Finding; titleId: string }) {
+  return (
+    <>
+      <div className="g-drawer-h">
+        <div className="g-drawer-tags">
+          <SeverityBadge severity={finding.severity} />
+          {finding.confidence === 'likely' ? <StateBadge state="watch" word="LIKELY" /> : <StateBadge state="ok" word="CONFIRMED" />}
+        </div>
+      </div>
+      <h1 id={titleId} className="g-drawer-title">
+        <Rich text={finding.title} />
+      </h1>
+      {finding.description && (
+        <section>
+          <h2>What it is</h2>
+          <p>
+            <Rich text={finding.description} />
+          </p>
+        </section>
+      )}
+      {finding.evidence && (
+        <section>
+          <h2>Evidence</h2>
+          <pre>{finding.evidence}</pre>
+        </section>
+      )}
+      {finding.remediation && (
+        <section>
+          <h2>How to fix it</h2>
+          <p>
+            <Rich text={finding.remediation} />
+          </p>
+        </section>
+      )}
+      <section>
+        <h2>Details</h2>
+        <dl className="g-dl">
+          <div>
+            <dt>Target</dt>
+            <dd>{finding.target}</dd>
+          </div>
+          <div>
+            <dt>Category</dt>
+            <dd>{finding.category}</dd>
+          </div>
+          {finding.referenceId && (
+            <div>
+              <dt>Reference</dt>
+              <dd>
+                {finding.referenceUrl ? (
+                  <a className="g-link" href={finding.referenceUrl} target="_blank" rel="noreferrer noopener">
+                    {finding.referenceId}
+                  </a>
+                ) : (
+                  finding.referenceId
+                )}
+              </dd>
+            </div>
+          )}
+          {finding.cvss && (
+            <div>
+              <dt>CVSS {finding.cvss.version}</dt>
+              <dd>
+                <span className="g-num">{finding.cvss.score.toFixed(1)}</span> <span className="g-dim g-num">{finding.cvss.vector}</span>
+              </dd>
+            </div>
+          )}
+          <div>
+            <dt>Found at</dt>
+            <dd className="g-num">T+{formatMs(finding.atMs)}</dd>
+          </div>
+        </dl>
+      </section>
+      <Chain scan={scan} stepId={finding.stepId} />
+    </>
+  );
+}
+
+function StepBody({ scan, layout, step, titleId }: { scan: ScanRecord; layout: Layout | null; step: Step; titleId: string }) {
+  const check = layout?.byId.get(step.id)?.check ?? null;
+  const status = STATUS_WORD[step.status];
+  return (
+    <>
+      <div className="g-drawer-h">
+        <div className="g-drawer-tags">
+          {check ? <CheckBadge status={check.status} /> : <StateBadge state={status.state} word={status.word} />}
+          <span className="g-chain-k" style={{ color: KIND_COLOR[step.kind] }}>
+            {KIND_LABEL[step.kind]}
+          </span>
+        </div>
+      </div>
+      <h1 id={titleId} className="g-drawer-title">
+        {check ? check.name : step.label}
+      </h1>
+      {check?.note && (
+        <section>
+          <h2>{check.status === 'not-checked' ? 'Why it could not be checked' : 'Result'}</h2>
+          <p>{check.note}</p>
+        </section>
+      )}
+      {step.detail && (
+        <section>
+          <h2>What happened</h2>
+          <p>{step.detail}</p>
+        </section>
+      )}
+      <section>
+        <h2>Timing</h2>
+        <dl className="g-dl">
+          <div>
+            <dt>Started</dt>
+            <dd className="g-num">T+{formatMs(step.startMs)}</dd>
+          </div>
+          {step.endMs !== null && step.endMs > step.startMs && (
+            <>
+              <div>
+                <dt>Ended</dt>
+                <dd className="g-num">T+{formatMs(step.endMs)}</dd>
+              </div>
+              <div>
+                <dt>Took</dt>
+                <dd className="g-num">{formatMs(step.endMs - step.startMs)}</dd>
+              </div>
+            </>
+          )}
+          {step.target && (
+            <div>
+              <dt>Target</dt>
+              <dd>{step.target}</dd>
+            </div>
+          )}
+          {check && (
+            <div>
+              <dt>Category</dt>
+              <dd>{check.category}</dd>
+            </div>
+          )}
+        </dl>
+      </section>
+      <Chain scan={scan} stepId={step.id} />
+    </>
+  );
+}
+
+/**
+ * Finding and step details in a native modal dialog that slides in from the right (a sheet from
+ * the bottom on phones). Escape, the close button and a click outside all close it.
+ */
+export function Drawer({ scan, layout, target, onClose }: DrawerProps) {
+  const ref = useRef<HTMLDialogElement | null>(null);
+  const titleId = useId();
+  const finding = target?.kind === 'finding' ? scan?.findings.find((f) => f.id === target.id) : undefined;
+  const step = target?.kind === 'step' ? scan?.steps.find((s) => s.id === target.id) : undefined;
+  const open = Boolean(scan && (finding || step));
+
+  useEffect(() => {
+    const d = ref.current;
+    if (!d) return;
+    if (open && !d.open) d.showModal();
+    if (!open && d.open) d.close();
+  }, [open]);
+
+  // closedby="any" does this where supported; the inner wrapper fills the dialog, so a click
+  // that lands on the dialog itself came from the backdrop.
+  const onBackdrop = (e: MouseEvent<HTMLDialogElement>) => {
+    if (e.target === e.currentTarget) e.currentTarget.close();
+  };
+
+  return (
+    <dialog
+      ref={ref}
+      className="g-drawer"
+      aria-labelledby={titleId}
+      data-sev={finding?.severity}
+      onClose={onClose}
+      onClick={onBackdrop}
+      {...({ closedby: 'any' } as Record<string, string>)}
+    >
+      <div className="g-drawer-in">
+        <CloseButton autoFocus />
+        {scan && finding && <FindingBody scan={scan} finding={finding} titleId={titleId} />}
+        {scan && step && <StepBody scan={scan} layout={layout} step={step} titleId={titleId} />}
+      </div>
+    </dialog>
+  );
+}
