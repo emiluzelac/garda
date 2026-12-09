@@ -23,6 +23,8 @@ export type LiveMessage =
   | { type: 'hello'; running: ScanRecord[] }
   | { type: 'scan-events'; scanId: string; events: ScanEvent[] }
   | { type: 'scan-saved'; summary: ScanSummary }
+  /** The browser build finished a scan but could not store it: the record lives only in this page. */
+  | { type: 'scan-unsaved'; scan: ScanRecord; error: string }
   | { type: 'scan-deleted'; scanId: string }
   | { type: 'agents-changed' }
   | { type: 'connection'; state: 'live' | 'reconnecting' };
@@ -69,7 +71,6 @@ export interface SessionInfo {
   signedIn: boolean;
   setup: 'needed' | 'done' | 'environment';
   version: string;
-  githubToken: boolean;
 }
 
 export const session = {
@@ -183,25 +184,47 @@ export function serverBackend(): Backend {
 const DB_NAME = 'garda';
 const DB_VERSION = 1;
 
+export const NO_STORAGE = 'IndexedDB is not available, so this browser cannot keep scans. A private window or a strict privacy setting can block it.';
+export const SAVE_FAILED = 'The browser refused to store the scan. Its storage for this site may be full.';
+export const DELETE_FAILED = 'The browser refused to delete the scan.';
+
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    // No IndexedDB at all, or one the browser blocks for this site: either way scans cannot be kept.
+    const fail = () => reject(new Error(NO_STORAGE));
+    let req: IDBOpenDBRequest;
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch {
+      fail();
+      return;
+    }
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('scans')) db.createObjectStore('scans', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('summaries')) db.createObjectStore('summaries', { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('IndexedDB is not available.'));
+    req.onerror = fail;
   });
 }
 
-function done(tx: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error ?? new Error('The browser refused to store the scan (storage full?).'));
-  });
+/**
+ * One write to both stores. Whatever goes wrong reads as `failure`: the browser's own reasons
+ * (a full quota, a closed connection) come as technical exceptions. A failed request aborts its
+ * transaction, so the abort is the one place a failure shows.
+ */
+async function write(db: IDBDatabase, failure: string, fn: (tx: IDBTransaction) => void): Promise<void> {
+  try {
+    const tx = db.transaction(['scans', 'summaries'], 'readwrite');
+    fn(tx);
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+  } catch {
+    throw new Error(failure);
+  }
 }
 
 function request<T>(req: IDBRequest<T>): Promise<T> {
@@ -222,16 +245,17 @@ export function browserBackend(): Backend {
   const listeners = new Set<(msg: LiveMessage) => void>();
   const running = new Map<string, { record: ScanRecord | null; controller: AbortController }>();
   const dbp = openDb();
+  // Each use reports the failure; this keeps the browser from also logging it as unhandled.
+  dbp.catch(() => undefined);
   const emit = (msg: LiveMessage) => {
     for (const fn of listeners) fn(msg);
   };
 
   const save = async (scan: ScanRecord) => {
-    const db = await dbp;
-    const tx = db.transaction(['scans', 'summaries'], 'readwrite');
-    tx.objectStore('scans').put(scan);
-    tx.objectStore('summaries').put(summarizeScan(scan));
-    await done(tx);
+    await write(await dbp, SAVE_FAILED, (tx) => {
+      tx.objectStore('scans').put(scan);
+      tx.objectStore('summaries').put(summarizeScan(scan));
+    });
     emit({ type: 'scan-saved', summary: summarizeScan(scan) });
   };
 
@@ -281,28 +305,20 @@ export function browserBackend(): Backend {
         },
       };
       // The scanners load the first time a scan runs in this tab, not with the page.
-      const finished = import('../core/requests.ts')
-        .then(({ runPortableScan }) => runPortableScan(req, hooks))
-        .then(async (scan) => {
-          running.delete(id);
-          await save(scan);
-        })
-        .catch((err) => {
-          running.delete(id);
-          throw err;
-        });
+      const finished = import('../core/requests.ts').then(({ runPortableScan }) => runPortableScan(req, hooks)).finally(() => running.delete(id));
+      // A failure before the scan begins reaches the caller; a failed save comes after, so it is sent to the explorer.
       await Promise.race([begin, finished]);
+      void finished.then((scan) => save(scan).catch((err: unknown) => emit({ type: 'scan-unsaved', scan, error: err instanceof Error ? err.message : SAVE_FAILED })));
       return id;
     },
     cancel: async (id) => {
       running.get(id)?.controller.abort(new Error('Canceled.'));
     },
     remove: async (id) => {
-      const db = await dbp;
-      const tx = db.transaction(['scans', 'summaries'], 'readwrite');
-      tx.objectStore('scans').delete(id);
-      tx.objectStore('summaries').delete(id);
-      await done(tx);
+      await write(await dbp, DELETE_FAILED, (tx) => {
+        tx.objectStore('scans').delete(id);
+        tx.objectStore('summaries').delete(id);
+      });
       emit({ type: 'scan-deleted', scanId: id });
     },
     importScan: async (raw) => {

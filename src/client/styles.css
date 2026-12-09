@@ -612,6 +612,13 @@
   background: var(--g-accent);
   color: var(--g-bg);
 }
+.g-speeds button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.g-speeds button:disabled:hover {
+  color: var(--g-ink-2);
+}
 .g-scrub {
   display: flex;
   flex-direction: column;

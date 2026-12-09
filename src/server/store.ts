@@ -31,13 +31,26 @@ interface IndexEntry extends ScanSummary {
 const MAX_SCANS = 1000;
 const SCAN_ID = /^[a-z]{2,12}-[a-z0-9-]{4,64}$/;
 
+/** A request refused because a limit is reached; the API answers with `status` and the message. */
+export class LimitError extends Error {
+  constructor(
+    message: string,
+    readonly status: 409 | 429
+  ) {
+    super(message);
+  }
+}
+
 export class Store {
   private readonly scansDir: string;
   private index: IndexEntry[] | null = null;
   private workspace: Workspace | null = null;
   private chain: Promise<unknown> = Promise.resolve();
 
-  constructor(readonly dataDir: string) {
+  constructor(
+    readonly dataDir: string,
+    private readonly maxScans = MAX_SCANS
+  ) {
     this.scansDir = path.join(dataDir, 'scans');
   }
 
@@ -118,7 +131,7 @@ export class Store {
   createAgentToken(label: string, platform: AgentTokenSummary['platform']): Promise<{ token: string; summary: AgentTokenSummary }> {
     return this.locked(async () => {
       const ws = await this.loadWorkspace();
-      if (ws.agentTokens.length >= 50) throw new Error('There are 50 agent tokens already. Revoke one first.');
+      if (ws.agentTokens.length >= 50) throw new LimitError('There are 50 agent tokens already. Revoke one first.', 409);
       const token = `garda_${crypto.randomBytes(24).toString('base64url')}`;
       const summary: AgentTokenSummary = {
         id: `agt-${crypto.randomBytes(6).toString('hex')}`,
@@ -218,8 +231,19 @@ export class Store {
       const index = await this.loadIndex();
       await this.writeAtomic(this.scanFile(scan.id), JSON.stringify(scan));
       const entry: IndexEntry = { ...summarizeScan(scan), hasInventory: Boolean(scan.inventory?.length) };
-      const next = [entry, ...index.filter((e) => e.id !== scan.id)].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-      for (const old of next.splice(MAX_SCANS)) await fs.rm(this.scanFile(old.id), { force: true });
+      let next = [entry, ...index.filter((e) => e.id !== scan.id)].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+      // The oldest scans go, but never the one just saved: an imported scan can be older than all the others.
+      const excess = next.length - this.maxScans;
+      if (excess > 0) {
+        const pruned = new Set(
+          next
+            .filter((e) => e.id !== scan.id)
+            .slice(-excess)
+            .map((e) => e.id)
+        );
+        for (const id of pruned) await fs.rm(this.scanFile(id), { force: true });
+        next = next.filter((e) => !pruned.has(e.id));
+      }
       this.index = next;
       await this.writeAtomic(path.join(this.dataDir, 'index.json'), JSON.stringify(next));
       return summarizeScan(scan);

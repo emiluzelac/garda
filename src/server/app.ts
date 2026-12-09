@@ -12,10 +12,12 @@ import { ScanInputError } from '../core/scanners/dependencies.ts';
 import { type AgentTokenSummary, inventorySize } from '../core/types.ts';
 import {
   clearedSessionCookie,
+  envPasscodeGeneration,
   FailureLimiter,
   hashPasscode,
   issueSession,
   makeSetupCode,
+  MAX_PASSCODE,
   MIN_PASSCODE,
   parseCookies,
   safeEqual,
@@ -26,7 +28,7 @@ import {
 } from './auth.ts';
 import { Jobs, newScanId, type ServerMessage } from './jobs.ts';
 import { normalizeAndValidateTargetUrl, TargetRejectedError } from './ssrfGuard.ts';
-import { isScanId, Store } from './store.ts';
+import { isScanId, LimitError, Store } from './store.ts';
 import { runWebTargetAudit } from './webScanner.ts';
 
 export interface ServerConfig {
@@ -54,6 +56,7 @@ export interface GardaServer {
 }
 
 const VERSION = '1.0.0';
+const SHUTTING_DOWN = 'Garda is shutting down. Try again in a moment.';
 
 /** The browser bundle talks only to this server; nothing else is loaded or called from the page. */
 const CSP = [
@@ -81,6 +84,9 @@ function bearer(req: Request): string | undefined {
 }
 
 export async function createServer(config: ServerConfig): Promise<GardaServer> {
+  if (config.envPasscode && (config.envPasscode.length < MIN_PASSCODE || config.envPasscode.length > MAX_PASSCODE)) {
+    throw new Error(`GARDA_PASSCODE must be ${MIN_PASSCODE} to ${MAX_PASSCODE} characters long.`);
+  }
   const store = new Store(config.dataDir);
   await store.init();
   const sessionKey = await store.sessionKey();
@@ -90,7 +96,8 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
 
   const workspace = await store.getWorkspace();
   let setupCode: string | null = !config.envPasscode && !workspace.passcodeHash ? makeSetupCode() : null;
-  const generation = async () => (config.envPasscode ? 0 : (await store.getWorkspace()).sessionGeneration);
+  const envGeneration = config.envPasscode ? envPasscodeGeneration(sessionKey, config.envPasscode) : null;
+  const generation = async () => envGeneration ?? (await store.getWorkspace()).sessionGeneration;
 
   const app = express();
   app.disable('x-powered-by');
@@ -150,7 +157,6 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
         signedIn: await signedIn(req),
         setup: config.envPasscode ? 'environment' : ws.passcodeHash ? 'done' : 'needed',
         version: VERSION,
-        githubToken: Boolean(config.githubToken),
       });
     })
   );
@@ -179,7 +185,7 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
         res.status(401).json({ error: "That setup code is not right. It is printed in the server's log." });
         return;
       }
-      if (passcode.length < MIN_PASSCODE || passcode.length > 200) {
+      if (passcode.length < MIN_PASSCODE || passcode.length > MAX_PASSCODE) {
         res.status(400).json({ error: `Choose a passcode of at least ${MIN_PASSCODE} characters.` });
         return;
       }
@@ -203,7 +209,7 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
         res.status(429).json({ error: `Too many attempts. Try again in ${Math.ceil(wait / 60_000)} minutes.` });
         return;
       }
-      const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.slice(0, 200) : '';
+      const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.slice(0, MAX_PASSCODE) : '';
       // Counted before the (slow) check, so parallel guesses cannot slip past the limit.
       loginLimiter.fail(ip);
       globalLimiter.fail('all');
@@ -281,6 +287,10 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
     sameOrigin,
     express.json({ limit: '12mb' }),
     asyncRoute(async (req, res) => {
+      if (jobs.isClosing()) {
+        res.status(503).json({ error: SHUTTING_DOWN });
+        return;
+      }
       if (jobs.busy()) {
         res.status(429).json({ error: `${jobs.maxConcurrent} scans are already running. Wait for one to finish.` });
         return;
@@ -422,6 +432,10 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
         res.status(401).json({ error: 'Unknown or revoked agent token.' });
         return;
       }
+      if (jobs.isClosing()) {
+        res.status(503).json({ error: SHUTTING_DOWN });
+        return;
+      }
       jobs.broadcast({ type: 'agents-changed' });
       res.status(201).json({ scanId: jobs.openAgentScan(agent.id) });
     })
@@ -437,8 +451,13 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
         return;
       }
       const events = Array.isArray(req.body?.events) ? (req.body.events as unknown[]) : [];
-      const ok = await jobs.agentEvents(String(req.params.id), agent.id, events);
-      if (!ok) {
+      const upload = await jobs.agentEvents(String(req.params.id), agent.id, events);
+      if (upload === 'stopped') {
+        // The agent stops when it sees 410.
+        res.status(410).json({ error: 'This scan was stopped in Garda.' });
+        return;
+      }
+      if (upload === 'unknown') {
         res.status(404).json({ error: 'No open scan with that id for this token.' });
         return;
       }
@@ -455,6 +474,10 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof ScanInputError || err instanceof TargetRejectedError || err instanceof ScanValidationError) {
       res.status(400).json({ error: err.message });
+      return;
+    }
+    if (err instanceof LimitError) {
+      res.status(err.status).json({ error: err.message });
       return;
     }
     const status = (err as { status?: number; type?: string }).status;
@@ -562,9 +585,13 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
     jobs,
     setupCode,
     close: async () => {
-      jobs.close();
+      // No new connections; requests already on an open one find the jobs closing.
+      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+      server.closeIdleConnections();
       for (const client of wss.clients) client.terminate();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await jobs.close();
+      server.closeAllConnections();
+      await closed;
     },
   };
 }

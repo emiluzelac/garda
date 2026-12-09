@@ -4,7 +4,7 @@ import { CheckBadge, SeverityBadge, StateBadge } from '../icons.tsx';
 import { KIND_COLOR } from '../palette.ts';
 import { Rich } from '../text.tsx';
 import { CloseButton } from './Modal.tsx';
-import { formatMs, KIND_LABEL, type Layout } from '../timeline.ts';
+import { formatMs, KIND_LABEL, type Layout, stepStatusAt } from '../timeline.ts';
 
 export type DrawerTarget = { kind: 'finding'; id: string } | { kind: 'step'; id: string };
 
@@ -12,6 +12,8 @@ interface DrawerProps {
   scan: ScanRecord | null;
   layout: Layout | null;
   target: DrawerTarget | null;
+  /** Milliseconds of the scan shown so far: a step reads as it was at that moment of a replay. */
+  playheadMs: number;
   /** Beside the trace on a wide screen: not modal, below the top bar. */
   docked: boolean;
   onClose: () => void;
@@ -135,14 +137,16 @@ function FindingBody({ scan, finding, titleId }: { scan: ScanRecord; finding: Fi
   );
 }
 
-function StepBody({ scan, layout, step, titleId }: { scan: ScanRecord; layout: Layout | null; step: Step; titleId: string }) {
+function StepBody({ scan, layout, step, playheadMs, titleId }: { scan: ScanRecord; layout: Layout | null; step: Step; playheadMs: number; titleId: string }) {
   const check = layout?.byId.get(step.id)?.check ?? null;
-  const status = STATUS_WORD[step.status];
+  const now = stepStatusAt(step, scan.findings, playheadMs);
+  const ended = now !== 'running';
+  const status = STATUS_WORD[now];
   return (
     <>
       <div className="g-drawer-h">
         <div className="g-drawer-tags">
-          {check ? <CheckBadge status={check.status} /> : <StateBadge state={status.state} word={status.word} />}
+          {check && ended ? <CheckBadge status={check.status} /> : <StateBadge state={status.state} word={status.word} />}
           <span className="g-chain-k" style={{ color: KIND_COLOR[step.kind] }}>
             {KIND_LABEL[step.kind]}
           </span>
@@ -170,7 +174,7 @@ function StepBody({ scan, layout, step, titleId }: { scan: ScanRecord; layout: L
             <dt>Started</dt>
             <dd className="g-num">T+{formatMs(step.startMs)}</dd>
           </div>
-          {step.endMs !== null && step.endMs > step.startMs && (
+          {ended && step.endMs !== null && step.endMs > step.startMs && (
             <>
               <div>
                 <dt>Ended</dt>
@@ -208,7 +212,7 @@ function StepBody({ scan, layout, step, titleId }: { scan: ScanRecord; layout: L
  * Elsewhere it is modal. Escape and the close button close it either way; a click outside closes
  * the modal one.
  */
-export function Drawer({ scan, layout, target, docked, onClose }: DrawerProps) {
+export function Drawer({ scan, layout, target, playheadMs, docked, onClose }: DrawerProps) {
   const ref = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
   const finding = target?.kind === 'finding' ? scan?.findings.find((f) => f.id === target.id) : undefined;
@@ -257,7 +261,7 @@ export function Drawer({ scan, layout, target, docked, onClose }: DrawerProps) {
       <div className="g-drawer-in">
         <CloseButton autoFocus />
         {scan && finding && <FindingBody scan={scan} finding={finding} titleId={titleId} />}
-        {scan && step && <StepBody scan={scan} layout={layout} step={step} titleId={titleId} />}
+        {scan && step && <StepBody scan={scan} layout={layout} step={step} playheadMs={playheadMs} titleId={titleId} />}
       </div>
     </dialog>
   );

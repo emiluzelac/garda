@@ -20,6 +20,10 @@ export interface RenderedDoc {
   toc: TocEntry[];
   /** Every word on the page, for search. */
   text: string;
+  /** The id of every heading on the page. */
+  ids: string[];
+  /** Links to a #fragment, on this page or another docs page, for the build to check. */
+  fragments: { file: string; id: string }[];
 }
 
 /** SVG markup for the few icons the content itself uses. The build renders them from Icona. */
@@ -86,6 +90,11 @@ const RESULT_WORDS: Record<string, keyof ContentIcons> = {
   'Not checked': 'notChecked',
 };
 
+/** A tile is narrow: an address in it may wrap after a slash, never inside a word. */
+function breakAtSlashes(html: string): string {
+  return html.replace(/<code>([^<]*)<\/code>/g, (_, code: string) => `<code>${code.replace(/(.)\//g, '$1<wbr>/')}</code>`);
+}
+
 function badge(word: string, icons: ContentIcons): string {
   const key = RESULT_WORDS[word];
   const attr = key === 'passed' ? 'data-state="ok"' : key === 'notChecked' ? 'data-state="nodata"' : `data-sev="${key}"`;
@@ -121,6 +130,8 @@ export function renderDoc(file: string, markdown: string, icons: ContentIcons): 
   const known = new Set(allDocs().map((d) => d.file));
   const used = new Map<string, number>();
   const toc: TocEntry[] = [];
+  const ids: string[] = [];
+  const fragments: { file: string; id: string }[] = [];
   let codeCount = 0;
   let lastHeading = '';
 
@@ -131,6 +142,7 @@ export function renderDoc(file: string, markdown: string, icons: ContentIcons): 
         const inner = this.parser.parseInline(token.tokens);
         const text = plainText(inner);
         const id = headingId(text, used);
+        ids.push(id);
         lastHeading = text;
         if (token.depth === 2 || token.depth === 3) toc.push({ id, text, depth: token.depth });
         return `<h${token.depth} id="${id}" tabindex="-1">${inner}<a class="d-anchor" href="#${id}" aria-label="Link to this section: ${escapeHtml(text)}">${icons.link}</a></h${token.depth}>\n`;
@@ -139,11 +151,15 @@ export function renderDoc(file: string, markdown: string, icons: ContentIcons): 
         const inner = this.parser.parseInline(token.tokens);
         const href = token.href;
         if (/^[a-z]+:/i.test(href) || href.startsWith('//')) return `<a href="${escapeHtml(href)}">${inner}</a>`;
-        if (href.startsWith('#')) return `<a href="${escapeHtml(href)}">${inner}</a>`;
+        if (href.startsWith('#')) {
+          fragments.push({ file, id: decodeURIComponent(href.slice(1)) });
+          return `<a href="${escapeHtml(href)}">${inner}</a>`;
+        }
         const [pathPart, hash = ''] = href.split('#');
         const target = resolveRelative(file, pathPart);
         if (target !== null && target.endsWith('.md')) {
           if (!known.has(target)) throw new Error(`${file}: the link to ${href} is not a docs page in the nav.`);
+          if (hash) fragments.push({ file: target, id: decodeURIComponent(hash) });
           return `<a href="${docPath(target)}${hash ? `#${hash}` : ''}">${inner}</a>`;
         }
         // Another file in the repository, such as ../LICENSE: read it on GitHub.
@@ -166,7 +182,7 @@ export function renderDoc(file: string, markdown: string, icons: ContentIcons): 
         // A table of one row is a page's key facts: shown as the app's tile strip.
         if (token.rows.length === 1 && token.header.length >= 2 && token.header.length <= 5) {
           const tiles = token.header
-            .map((h, i) => `<div class="d-fact"><dt>${this.parser.parseInline(h.tokens)}</dt><dd>${this.parser.parseInline(token.rows[0][i].tokens)}</dd></div>`)
+            .map((h, i) => `<div class="d-fact"><dt>${this.parser.parseInline(h.tokens)}</dt><dd>${breakAtSlashes(this.parser.parseInline(token.rows[0][i].tokens))}</dd></div>`)
             .join('');
           return `<dl class="d-facts">${tiles}</dl>\n`;
         }
@@ -203,5 +219,5 @@ export function renderDoc(file: string, markdown: string, icons: ContentIcons): 
   const first = tokens.find((t: Token) => t.type === 'paragraph') as Tokens.Paragraph | undefined;
   const description = first ? plainText(marked.parseInline(first.text) as string) : '';
   const html = marked.parser(tokens);
-  return { file, path: docPath(file), title, description, html, toc, text: plainText(html) };
+  return { file, path: docPath(file), title, description, html, toc, text: plainText(html), ids, fragments };
 }

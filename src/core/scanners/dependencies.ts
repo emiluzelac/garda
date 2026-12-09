@@ -251,12 +251,14 @@ function recordAdvisoryCheck(
   const alias = vuln ? preferredAlias(vuln) : id;
   const rated = rateAdvisory({ label: vuln?.database_specific?.severity, vectors: vuln?.severity });
   const fixed = vuln ? fixedVersions(vuln, ctx.ecosystem, ctx.name) : [];
-  const remediation =
-    fixed.length > 0
+  const remediation = !vuln
+    ? `Garda could not fetch the details of ${id}, so its fixed versions are unknown. Read the advisory for them.`
+    : fixed.length > 0
       ? `Upgrade ${ctx.name} to ${sortVersions(fixed).join(' or ')} or later${ctx.confidence === 'likely' ? ', and raise the lowest version your range allows to match' : ''}.`
       : `No fixed version of ${ctx.name} is published for ${alias}. Read the advisory for workarounds, or replace the package.`;
   const summary = vuln?.summary?.trim() || (vuln?.details ?? '').split('\n')[0].trim() || `A known vulnerability in ${ctx.name}.`;
-  const evidence = [`${ctx.name}@${ctx.version} (${ctx.sourceLabel}) matched ${id}${alias !== id ? ` (${alias})` : ''} on OSV.dev.`, ctx.rangeNote, `Severity: ${rated.basis}.`]
+  const severityNote = vuln ? `Severity: ${rated.basis}.` : `Severity: the advisory's details could not be fetched from OSV.dev, so it is shown as ${rated.severity}.`;
+  const evidence = [`${ctx.name}@${ctx.version} (${ctx.sourceLabel}) matched ${id}${alias !== id ? ` (${alias})` : ''} on OSV.dev.`, ctx.rangeNote, severityNote]
     .filter(Boolean)
     .join(' ');
   rec.check({

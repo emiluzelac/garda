@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { applyScanEvent, sanitizeScanEvent, sanitizeScanRecord } from '../core/events.ts';
 import type { ScanEvent, ScanRecord, ScanSummary, SourceType } from '../core/types.ts';
-import type { Store } from './store.ts';
+import { LimitError, type Store } from './store.ts';
 
 export type ServerMessage =
   | { type: 'hello'; running: ScanRecord[] }
@@ -24,6 +24,11 @@ interface AgentSession {
   lastSeen: number;
 }
 
+/** What became of a batch of agent events: taken, refused because the scan was stopped in Garda, or no such scan for this token. */
+export type AgentUpload = 'accepted' | 'stopped' | 'unknown';
+
+const AGENT_TIMEOUT_MS = 10 * 60_000;
+
 const ID_PREFIX: Record<SourceType, string> = {
   web: 'web',
   dependencies: 'dep',
@@ -45,6 +50,11 @@ export function newScanId(type: SourceType): string {
 export class Jobs {
   private readonly jobs = new Map<string, Job>();
   private readonly agents = new Map<string, AgentSession>();
+  /** Agent scans stopped from the app, remembered so the agent's next upload learns why it is refused. */
+  private readonly stopped = new Map<string, { agentId: string; at: number }>();
+  /** Scan records being written, which shutdown waits for. */
+  private readonly writes = new Set<Promise<unknown>>();
+  private closing = false;
   private readonly listeners = new Set<(msg: ServerMessage) => void>();
   private flushTimer: ReturnType<typeof setInterval>;
   readonly maxConcurrent: number;
@@ -88,10 +98,23 @@ export class Jobs {
     return this.jobs.size >= this.maxConcurrent;
   }
 
+  /** True once shutdown has begun; no new scan may start. */
+  isClosing(): boolean {
+    return this.closing;
+  }
+
   cancel(id: string): boolean {
     const job = this.jobs.get(id);
-    if (!job) return false;
-    job.controller.abort(new Error('Canceled.'));
+    if (job) {
+      job.controller.abort(new Error('Canceled.'));
+      return true;
+    }
+    const session = this.agents.get(id);
+    if (!session) return false;
+    // The agent cannot be reached from here; the answer to its next upload tells it to stop.
+    this.agents.delete(id);
+    this.stopped.set(id, { agentId: session.agentId, at: Date.now() });
+    this.closeAgentScan(session, 'Canceled.');
     return true;
   }
 
@@ -124,6 +147,7 @@ export class Jobs {
         if (job.record) console.error(`Scan ${id} could not be saved:`, err);
         throw err;
       });
+    this.track(done);
     return Promise.race([begin, done]);
   }
 
@@ -131,16 +155,16 @@ export class Jobs {
 
   openAgentScan(agentId: string): string {
     const active = [...this.agents.values()].filter((s) => s.agentId === agentId).length;
-    if (active >= 3) throw new Error('This agent token already has three scans running.');
+    if (active >= 3) throw new LimitError('This agent token already has three scans running.', 429);
     const scanId = newScanId('agent');
     this.agents.set(scanId, { scanId, agentId, record: null, lastSeen: Date.now() });
     return scanId;
   }
 
-  /** Applies a batch of agent events. Returns false when the scan is not this agent's. */
-  async agentEvents(scanId: string, agentId: string, rawEvents: unknown[]): Promise<boolean> {
+  /** Applies a batch of agent events. */
+  async agentEvents(scanId: string, agentId: string, rawEvents: unknown[]): Promise<AgentUpload> {
     const session = this.agents.get(scanId);
-    if (!session || session.agentId !== agentId) return false;
+    if (!session || session.agentId !== agentId) return this.stopped.get(scanId)?.agentId === agentId ? 'stopped' : 'unknown';
     session.lastSeen = Date.now();
     const forced = { id: scanId, sourceType: 'agent' as const, ranOn: 'agent' as const };
     const accepted: ScanEvent[] = [];
@@ -152,28 +176,43 @@ export class Jobs {
       if (event.type === 'end') {
         this.agents.delete(scanId);
         if (accepted.length) this.broadcast({ type: 'scan-events', scanId, events: accepted });
-        const summary = await this.store.saveScan(sanitizeScanRecord(event.scan, forced));
-        this.broadcast({ type: 'scan-saved', summary });
-        return true;
+        const saved = this.store.saveScan(sanitizeScanRecord(event.scan, forced));
+        this.track(saved);
+        this.broadcast({ type: 'scan-saved', summary: await saved });
+        return 'accepted';
       }
       session.record = applyScanEvent(session.record, event);
       accepted.push(event);
     }
     if (accepted.length) this.broadcast({ type: 'scan-events', scanId, events: accepted });
-    return true;
+    return 'accepted';
+  }
+
+  /** Saves what an agent scan recorded so far as a failed scan with `error`. */
+  private closeAgentScan(session: AgentSession, error: string): void {
+    if (!session.record) return;
+    const failed = sanitizeScanRecord({ ...session.record, status: 'failed', error }, { id: session.scanId, sourceType: 'agent', ranOn: 'agent' });
+    this.track(
+      this.store
+        .saveScan(failed)
+        .then((summary) => this.broadcast({ type: 'scan-saved', summary }))
+        .catch((err) => console.error(`Scan ${session.scanId} could not be saved:`, err))
+    );
   }
 
   private expireAgents(now = Date.now()): void {
     for (const session of this.agents.values()) {
-      if (now - session.lastSeen < 10 * 60_000) continue;
+      if (now - session.lastSeen < AGENT_TIMEOUT_MS) continue;
       this.agents.delete(session.scanId);
-      if (!session.record) continue;
-      const failed = sanitizeScanRecord(
-        { ...session.record, status: 'failed', error: 'The agent stopped reporting.' },
-        { id: session.scanId, sourceType: 'agent', ranOn: 'agent' }
-      );
-      void this.store.saveScan(failed).then((summary) => this.broadcast({ type: 'scan-saved', summary }));
+      this.closeAgentScan(session, 'The agent stopped reporting.');
     }
+    for (const [scanId, { at }] of this.stopped) if (now - at >= AGENT_TIMEOUT_MS) this.stopped.delete(scanId);
+  }
+
+  private track(write: Promise<unknown>): void {
+    const settled = write.catch(() => undefined);
+    this.writes.add(settled);
+    void settled.then(() => this.writes.delete(settled));
   }
 
   // --- batching ------------------------------------------------------------------------------
@@ -189,8 +228,19 @@ export class Jobs {
     for (const job of this.jobs.values()) this.flushJob(job);
   }
 
-  close(): void {
-    clearInterval(this.flushTimer);
+  /**
+   * Stops taking scans, aborts the running ones and waits up to `waitMs` for their records (each
+   * saved as failed, with what it recorded so far) to be written.
+   */
+  async close(waitMs = 4000): Promise<void> {
+    this.closing = true;
     for (const job of this.jobs.values()) job.controller.abort(new Error('The server is shutting down.'));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, waitMs);
+    });
+    await Promise.race([Promise.all(this.writes), limit]);
+    clearTimeout(timer);
+    clearInterval(this.flushTimer);
   }
 }

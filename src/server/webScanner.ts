@@ -2,7 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import tls from 'node:tls';
-import { ScanRecorder, stage } from '../core/trace.ts';
+import { errorMessage, ScanRecorder, stage } from '../core/trace.ts';
 import type { ScanEvent, ScanRecord, Severity, Step } from '../core/types.ts';
 import { normalizeAndValidateTargetUrl, resolveSafeTargetUrl, type SafeResolvedTarget } from './ssrfGuard.ts';
 
@@ -89,7 +89,7 @@ function handshake(target: SafeResolvedTarget, signal: AbortSignal, versions?: {
       port,
       servername: net.isIP(target.hostname) ? undefined : target.hostname,
       rejectUnauthorized: false,
-      ...(versions ? { minVersion: versions.min, maxVersion: versions.max, ciphers: 'DEFAULT:@SECLEVEL=0' } : {}),
+      ...(versions ? { minVersion: versions.min, maxVersion: versions.max, ciphers: 'DEFAULT:@SECLEVEL=0' } : { minVersion: 'TLSv1.2' }),
     });
     const abort = () => socket.destroy(new Error('Canceled.'));
     signal.addEventListener('abort', abort, { once: true });
@@ -116,9 +116,46 @@ function handshake(target: SafeResolvedTarget, signal: AbortSignal, versions?: {
     });
     socket.once('error', (err) => {
       signal.removeEventListener('abort', abort);
-      reject(new Error(friendlyNetError(err)));
+      reject(
+        isLocalTlsRefusal(err) ? new LocalTlsRefusal("Garda's TLS library on this server will not offer the TLS versions this handshake needs.") : new Error(friendlyNetError(err))
+      );
     });
   });
+}
+
+/**
+ * Whether a failed TLS 1.0/1.1 handshake was the server saying no (an alert, a closed connection,
+ * an unsupported version). A handshake that ran out of time says nothing about the server's versions.
+ */
+export function serverRefusedLegacy(message: string): boolean {
+  if (/did not finish within/i.test(message)) return false;
+  return /refused that TLS version|alert|handshake|closed the connection|unsupported/i.test(message);
+}
+
+/** The handshake never reached the server: this machine's TLS library refused to offer the versions asked for. */
+class LocalTlsRefusal extends Error {}
+
+const LOCAL_TLS_REFUSALS = new Set(['ERR_SSL_NO_PROTOCOLS_AVAILABLE', 'ERR_SSL_NO_CIPHERS_AVAILABLE', 'ERR_SSL_NO_SUITABLE_DIGEST_ALGORITHM']);
+
+/**
+ * True when OpenSSL on this machine gave up before sending a ClientHello, for example a build or a
+ * system policy without TLS 1.0 and 1.1. The server was never asked, so its answer is unknown.
+ */
+export function isLocalTlsRefusal(err: NodeJS.ErrnoException): boolean {
+  return LOCAL_TLS_REFUSALS.has(err.code ?? '') || /no protocols available|no ciphers available|no suitable digest algorithm/i.test(err.message);
+}
+
+/** Like `rec.track`, but the step's final label and detail are set as it closes, so a replay shows the same text as the live scan. */
+async function trackAs<T>(rec: ScanRecorder, step: Step, promise: Promise<T>, patch: (result: T) => { label?: string; detail?: string }): Promise<T> {
+  let result: T;
+  try {
+    result = await promise;
+  } catch (err) {
+    rec.end(step, 'error', { detail: errorMessage(err) });
+    throw err;
+  }
+  rec.end(step, 'ok', patch(result));
+  return result;
 }
 
 function friendlyNetError(err: NodeJS.ErrnoException): string {
@@ -168,7 +205,6 @@ const CHAIN_ERRORS: Record<string, { title: string; severity: Severity; text: st
     severity: 'medium',
     text: 'Some browsers recover by fetching the intermediate themselves; many other clients fail.',
   },
-  CERT_REVOKED: { title: 'has been revoked', severity: 'critical', text: 'Its authority has withdrawn it.' },
 };
 
 /** Parses Set-Cookie into a name and lower-cased attribute names and values. */
@@ -214,32 +250,28 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
   try {
     // DNS, then up to four redirects, each hop checked again before it is followed.
     let resolveStep = rec.step({ parent: root, stage: 1, kind: 'dns', label: 'Resolve the host' });
-    let target = await rec.track(resolveStep, resolveSafeTargetUrl(input.url));
-    resolveStep.detail = target.addresses.join(', ');
-    resolveStep.label = `Resolve ${target.hostname}`;
+    let target = await trackAs(rec, resolveStep, resolveSafeTargetUrl(input.url), (t) => ({ label: `Resolve ${t.hostname}`, detail: t.addresses.join(', ') }));
     rec.setMeta({ title: target.url.host, sourceTarget: target.url.href });
 
     let getStep = rec.step({ parent: resolveStep, stage: 2, kind: 'http', label: `GET ${target.url.href}`, target: target.url.href });
-    let page = await rec.track(getStep, request(target, rec.signal));
-    getStep.detail = `HTTP ${page.statusCode}`;
+    let page = await trackAs(rec, getStep, request(target, rec.signal), (p) => ({ detail: `HTTP ${p.statusCode}` }));
     const chain: string[] = [target.url.href];
     for (let hop = 0; hop < 4 && page.statusCode >= 300 && page.statusCode < 400 && header(page.headers, 'location'); hop++) {
       const next = new URL(header(page.headers, 'location') as string, target.url);
       if (next.hostname !== target.url.hostname) {
         resolveStep = rec.step({ parent: getStep, stage: 1, kind: 'dns', label: `Resolve ${next.hostname}` });
-        target = await rec.track(resolveStep, resolveSafeTargetUrl(next.href));
-        resolveStep.detail = target.addresses.join(', ');
+        target = await trackAs(rec, resolveStep, resolveSafeTargetUrl(next.href), (t) => ({ detail: t.addresses.join(', ') }));
       } else {
         // Same host, same checked addresses; the new URL's scheme and port are checked again.
         target = { ...target, url: normalizeAndValidateTargetUrl(next.href) };
       }
       getStep = rec.step({ parent: getStep, stage: 2, kind: 'http', label: `GET ${next.href}`, target: next.href, detail: `Redirect ${hop + 1}` });
-      page = await rec.track(getStep, request(target, rec.signal));
-      getStep.detail = `HTTP ${page.statusCode}, redirect ${hop + 1}`;
+      page = await trackAs(rec, getStep, request(target, rec.signal), (p) => ({ detail: `HTTP ${p.statusCode}, redirect ${hop + 1}` }));
       chain.push(next.href);
     }
     const host = target.hostname;
     const isHttps = target.url.protocol === 'https:';
+    const tlsTarget = `${target.url.hostname}:${target.url.port || 443}`;
     rec.setMeta({
       title: target.url.host,
       sourceTarget: target.url.href,
@@ -266,7 +298,7 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
     const tlsP = tlsStep ? settle(rec.track(tlsStep, handshake(target, rec.signal))) : null;
     const legacyP = legacyStep ? settle(handshake(target, rec.signal, { min: 'TLSv1', max: 'TLSv1.1' })) : null;
     const port80P = port80Step ? settle(resolveSafeTargetUrl(`http://${target.url.hostname}/`).then((t) => request(t, rec.signal))) : null;
-    const secTxtP = settle(rec.track(secTxtStep, request(target, rec.signal, { path: '/.well-known/security.txt', headers: { Accept: 'text/plain' } })));
+    const secTxtP = fetchSecurityTxt(rec, target, secTxtStep);
     const corsP = settle(rec.track(corsStep, request(target, rec.signal, { headers: { Origin: 'https://garda-cors-check.invalid' } })));
     const alive = () => {
       if (rec.signal.aborted) throw rec.signal.reason;
@@ -506,7 +538,7 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
               parent: tlsStep,
               name: `Offers only ${legacyRes.v.protocol}`,
               category: 'TLS protocol',
-              target: `${host}:443`,
+              target: tlsTarget,
               status: 'failed',
               finding: {
                 title: `${host} offers only ${legacyRes.v.protocol}`,
@@ -515,11 +547,11 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
                 description: 'Current browsers refuse TLS 1.0 and 1.1, so most visitors cannot open the site at all, and the protocol has known weaknesses.',
                 evidence: `A modern handshake failed (${tlsRes.e.message}); one limited to TLS 1.0 and 1.1 completed with ${legacyRes.v.protocol} (${legacyRes.v.cipher}).`,
                 remediation: 'Enable TLS 1.2 and 1.3 and turn off older versions.',
-                target: `${host}:443`,
+                target: tlsTarget,
               },
             });
           } else if (!tlsRes.ok) {
-            rec.check({ parent: tlsStep, name: 'Certificate', category: 'TLS certificate', target: `${host}:443`, status: 'not-checked', note: tlsRes.e.message });
+            rec.check({ parent: tlsStep, name: 'Certificate', category: 'TLS certificate', target: tlsTarget, status: 'not-checked', note: tlsRes.e.message });
           } else {
             const t = tlsRes.v;
             const chainProblem = t.chainError
@@ -530,7 +562,7 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
                 parent: tlsStep,
                 name: `Certificate ${chainProblem.title}`,
                 category: 'TLS certificate',
-                target: `${host}:443`,
+                target: tlsTarget,
                 status: 'failed',
                 finding: {
                   title: `${host}'s certificate ${chainProblem.title}`,
@@ -539,7 +571,7 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
                   description: chainProblem.text,
                   evidence: `OpenSSL: ${t.chainError}. Subject ${t.subject ?? 'unknown'}, issuer ${t.issuer ?? 'unknown'}, valid to ${t.validTo ?? 'unknown'}.`,
                   remediation: 'Install a certificate from a public authority for this name, served with its full intermediate chain, and automate renewal.',
-                  target: `${host}:443`,
+                  target: tlsTarget,
                 },
               });
             } else {
@@ -547,7 +579,7 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
                 parent: tlsStep,
                 name: `Certificate is trusted (issued by ${t.issuer ?? 'a public authority'})`,
                 category: 'TLS certificate',
-                target: `${host}:443`,
+                target: tlsTarget,
                 status: 'passed',
               });
             }
@@ -556,7 +588,7 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
                 parent: tlsStep,
                 name: 'Certificate does not match the host name',
                 category: 'TLS certificate',
-                target: `${host}:443`,
+                target: tlsTarget,
                 status: 'failed',
                 finding: {
                   title: `${host}'s certificate is for another name`,
@@ -565,18 +597,18 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
                   description: 'Browsers refuse a certificate that does not name the host they connected to.',
                   evidence: t.identityError,
                   remediation: `Issue a certificate whose subject alternative names include ${host}.`,
-                  target: `${host}:443`,
+                  target: tlsTarget,
                 },
               });
             } else {
-              rec.check({ parent: tlsStep, name: `Certificate names ${host}`, category: 'TLS certificate', target: `${host}:443`, status: 'passed' });
+              rec.check({ parent: tlsStep, name: `Certificate names ${host}`, category: 'TLS certificate', target: tlsTarget, status: 'passed' });
             }
             if (t.daysLeft !== null && t.daysLeft >= 0 && t.daysLeft <= 14 && !chainProblem) {
               rec.check({
                 parent: tlsStep,
                 name: `Certificate expires in ${t.daysLeft} days`,
                 category: 'TLS certificate',
-                target: `${host}:443`,
+                target: tlsTarget,
                 status: 'failed',
                 finding: {
                   title: `${host}'s certificate expires in ${t.daysLeft} days`,
@@ -585,31 +617,14 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
                   description: 'When it expires, browsers block the site until a new certificate is installed.',
                   evidence: `Valid to ${t.validTo}, issued by ${t.issuer ?? 'unknown'}.`,
                   remediation: 'Renew it now and check that automatic renewal works.',
-                  target: `${host}:443`,
+                  target: tlsTarget,
                 },
               });
             } else if (t.daysLeft !== null && t.daysLeft > 14) {
-              rec.check({ parent: tlsStep, name: `Certificate valid for ${t.daysLeft} more days`, category: 'TLS certificate', target: `${host}:443`, status: 'passed' });
+              rec.check({ parent: tlsStep, name: `Certificate valid for ${t.daysLeft} more days`, category: 'TLS certificate', target: tlsTarget, status: 'passed' });
             }
-            const modern = t.protocol === 'TLSv1.3' || t.protocol === 'TLSv1.2';
-            rec.check({
-              parent: tlsStep,
-              name: modern ? `Negotiated ${t.protocol} (${t.cipher})` : `Negotiated ${t.protocol ?? 'an unknown protocol'}`,
-              category: 'TLS protocol',
-              target: `${host}:443`,
-              status: modern ? 'passed' : 'failed',
-              finding: modern
-                ? undefined
-                : {
-                    title: `${host} negotiates ${t.protocol} by default`,
-                    severity: 'high',
-                    category: 'TLS protocol',
-                    description: 'TLS 1.0 and 1.1 have known weaknesses and are refused by current browsers.',
-                    evidence: `A modern client was given ${t.protocol} with ${t.cipher}.`,
-                    remediation: 'Enable TLS 1.2 and 1.3 and turn off older versions.',
-                    target: `${host}:443`,
-                  },
-            });
+            // This handshake offers TLS 1.2 and 1.3 only, so a completed one is always modern.
+            rec.check({ parent: tlsStep, name: `Negotiated ${t.protocol} (${t.cipher})`, category: 'TLS protocol', target: tlsTarget, status: 'passed' });
           }
         }
       })(),
@@ -630,7 +645,7 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
               parent: legacyStep,
               name: `Still accepts ${legacyRes.v.protocol}`,
               category: 'TLS protocol',
-              target: `${host}:443`,
+              target: tlsTarget,
               status: 'failed',
               finding: {
                 title: `${host} still accepts ${legacyRes.v.protocol}`,
@@ -639,15 +654,20 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
                 description: 'Old clients, or an attacker forcing a downgrade, can still connect with a protocol version that has known weaknesses.',
                 evidence: `A handshake limited to TLS 1.0 and 1.1 completed with ${legacyRes.v.protocol} (${legacyRes.v.cipher}).`,
                 remediation: 'Set the minimum TLS version to 1.2.',
-                target: `${host}:443`,
+                target: tlsTarget,
               },
             });
-          } else if (/refused that TLS version|alert|handshake|closed the connection|no protocols|unsupported/i.test(legacyRes.e.message)) {
+          } else if (legacyRes.e instanceof LocalTlsRefusal) {
+            // Nothing was offered, so the server's answer is unknown; refusing here is not the server refusing.
+            const note = "Garda's TLS library on this server will not offer TLS 1.0 or 1.1, so it cannot test them.";
+            rec.end(legacyStep, 'skipped', { detail: note });
+            rec.check({ parent: legacyStep, name: 'TLS 1.0 and 1.1', category: 'TLS protocol', target: tlsTarget, status: 'not-checked', note });
+          } else if (serverRefusedLegacy(legacyRes.e.message)) {
             rec.end(legacyStep, 'ok', { detail: `Refused: ${legacyRes.e.message}` });
-            rec.check({ parent: legacyStep, name: 'Refuses TLS 1.0 and 1.1', category: 'TLS protocol', target: `${host}:443`, status: 'passed' });
+            rec.check({ parent: legacyStep, name: 'Refuses TLS 1.0 and 1.1', category: 'TLS protocol', target: tlsTarget, status: 'passed' });
           } else {
             rec.end(legacyStep, 'error', { detail: legacyRes.e.message });
-            rec.check({ parent: legacyStep, name: 'TLS 1.0 and 1.1', category: 'TLS protocol', target: `${host}:443`, status: 'not-checked', note: legacyRes.e.message });
+            rec.check({ parent: legacyStep, name: 'TLS 1.0 and 1.1', category: 'TLS protocol', target: tlsTarget, status: 'not-checked', note: legacyRes.e.message });
           }
         }
       })(),
@@ -726,20 +746,33 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
         }
       })(),
       (async () => {
-        const secTxtRes = await secTxtP;
+        const sec = await secTxtP;
         alive();
         // security.txt
-        if (secTxtRes.ok) {
-          const body = secTxtRes.v.body;
-          const ok = secTxtRes.v.statusCode === 200 && /^contact:/im.test(body) && !/<html/i.test(body);
+        const wellKnown = `${target.url.origin}/.well-known/security.txt`;
+        if ('error' in sec || sec.stopped?.reason === 'limit') {
+          rec.check({
+            parent: sec.step,
+            name: 'security.txt',
+            category: 'Disclosure policy',
+            target: wellKnown,
+            status: 'not-checked',
+            note: 'error' in sec ? sec.error : `It was still redirecting after ${sec.redirects} redirects, the most Garda follows.`,
+          });
+        } else {
+          const { probe, redirects } = sec;
+          const body = probe.body;
+          const ok = !sec.stopped && probe.statusCode === 200 && /^contact:/im.test(body) && !/<html/i.test(body);
           const expires = /^expires:\s*(.+)$/im.exec(body)?.[1]?.trim();
           const expired = ok && expires ? Date.parse(expires) < Date.now() : false;
+          const asked = redirects ? `GET /.well-known/security.txt redirected to ${sec.url.href}, which` : 'GET /.well-known/security.txt';
           rec.check({
-            parent: secTxtStep,
+            parent: sec.step,
             name: !ok ? 'No security.txt' : expired ? `security.txt expired on ${expires}` : 'security.txt names a security contact',
             category: 'Disclosure policy',
-            target: `${target.url.origin}/.well-known/security.txt`,
+            target: wellKnown,
             status: ok && !expired ? 'passed' : 'failed',
+            note: ok && redirects ? `Served from ${sec.url.href} after ${redirects} redirect${redirects > 1 ? 's' : ''}.` : undefined,
             finding:
               ok && !expired
                 ? undefined
@@ -750,20 +783,13 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
                     description: 'security.txt (RFC 9116) tells people who find a vulnerability where to report it.',
                     evidence: expired
                       ? `Expires: ${expires}`
-                      : `GET /.well-known/security.txt returned HTTP ${secTxtRes.v.statusCode}${secTxtRes.v.statusCode === 200 ? ' without a Contact line' : ''}.`,
+                      : sec.stopped
+                        ? `${asked} returned an HTTP ${probe.statusCode} redirect to ${sec.stopped.location}. RFC 9116 requires HTTPS for security.txt, so Garda did not follow it.`
+                        : `${asked} returned HTTP ${probe.statusCode}${probe.statusCode === 200 ? ' without a Contact line' : ''}.`,
                     remediation: 'Publish /.well-known/security.txt with Contact and Expires lines.',
-                    target: `${target.url.origin}/.well-known/security.txt`,
+                    target: wellKnown,
                     referenceUrl: 'https://www.rfc-editor.org/rfc/rfc9116',
                   },
-          });
-        } else {
-          rec.check({
-            parent: secTxtStep,
-            name: 'security.txt',
-            category: 'Disclosure policy',
-            target: `${target.url.origin}/.well-known/security.txt`,
-            status: 'not-checked',
-            note: secTxtRes.e.message,
           });
         }
       })(),
@@ -775,6 +801,53 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
     return rec.finish();
   } catch (err) {
     return rec.fail(err);
+  }
+}
+
+/** How many redirects the security.txt request follows. RFC 9116 allows redirects, over HTTPS only. */
+const SECURITY_TXT_REDIRECTS = 3;
+
+type SecurityTxtAnswer = {
+  /** The last step taken; the check hangs on it. */
+  step: Step;
+  /** The address of the last answer. */
+  url: URL;
+  redirects: number;
+} & ({ error: string } | { probe: Probe; stopped?: { reason: 'not-https' | 'limit'; location: string } });
+
+/**
+ * Fetches /.well-known/security.txt and follows up to three HTTPS redirects. Each hop is its own step
+ * and passes the same address checks as the page's redirects. A failed hop comes back as `error`;
+ * this never rejects.
+ */
+async function fetchSecurityTxt(rec: ScanRecorder, site: SafeResolvedTarget, first: Step): Promise<SecurityTxtAnswer> {
+  const headers = { Accept: 'text/plain' };
+  let target: SafeResolvedTarget = { ...site, url: new URL('/.well-known/security.txt', site.url) };
+  let step = first;
+  let redirects = 0;
+  try {
+    let probe = await trackAs(rec, step, request(target, rec.signal, { headers }), (p) => ({ detail: `HTTP ${p.statusCode}` }));
+    for (;;) {
+      const location = probe.statusCode >= 300 && probe.statusCode < 400 ? header(probe.headers, 'location') : null;
+      if (!location) return { step, url: target.url, redirects, probe };
+      if (!URL.canParse(location, target.url)) throw new Error(`It redirects to ${location.slice(0, 200)}, which is not a valid address.`);
+      const next = new URL(location, target.url);
+      if (next.protocol !== 'https:') return { step, url: target.url, redirects, probe, stopped: { reason: 'not-https', location: next.href } };
+      if (redirects === SECURITY_TXT_REDIRECTS) return { step, url: target.url, redirects, probe, stopped: { reason: 'limit', location: next.href } };
+      const hop = ++redirects;
+      const parent = step;
+      if (next.hostname !== target.url.hostname) {
+        step = rec.step({ parent, stage: 1, kind: 'dns', label: `Resolve ${next.hostname}` });
+        target = await trackAs(rec, step, resolveSafeTargetUrl(next.href), (t) => ({ detail: t.addresses.join(', ') }));
+      } else {
+        // Same host, same checked addresses; the new URL's port is checked again.
+        target = { ...target, url: normalizeAndValidateTargetUrl(next.href) };
+      }
+      step = rec.step({ parent, stage: 2, kind: 'http', label: `GET ${next.href}`, target: next.href, detail: `Redirect ${hop}` });
+      probe = await trackAs(rec, step, request(target, rec.signal, { headers }), (p) => ({ detail: `HTTP ${p.statusCode}, redirect ${hop}` }));
+    }
+  } catch (err) {
+    return { step, url: target.url, redirects, error: errorMessage(err) };
   }
 }
 

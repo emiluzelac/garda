@@ -56,6 +56,15 @@ function filesUnder(dir: string, prefix = ''): string[] {
   );
 }
 
+/** Every link to a #fragment must name a heading on its page. A page not written yet cannot be checked. */
+export function checkFragments(docs: RenderedDoc[]): void {
+  const byFile = new Map(docs.map((d) => [d.file, new Set(d.ids)]));
+  const broken = docs.flatMap((d) =>
+    d.fragments.filter((f) => byFile.has(f.file) && !byFile.get(f.file)?.has(f.id)).map((f) => `docs/${d.file} links to #${f.id} in docs/${f.file}, which has no such heading`)
+  );
+  if (broken.length) throw new Error(broken.join('\n'));
+}
+
 /** Reads and renders every docs page. A file the nav does not list is an error. */
 export function loadDocs(docsDir: string): { docs: RenderedDoc[]; written: Set<string> } {
   const listed = new Set(allDocs().map((d) => d.file));
@@ -66,6 +75,7 @@ export function loadDocs(docsDir: string): { docs: RenderedDoc[]; written: Set<s
   const docs = allDocs()
     .filter((d) => written.has(d.file))
     .map((d) => renderDoc(d.file, readFileSync(path.join(docsDir, d.file), 'utf8'), CONTENT_ICONS));
+  checkFragments(docs);
   return { docs, written };
 }
 

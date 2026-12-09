@@ -298,7 +298,15 @@ export function PlaybackBar({ scan, playback }: { scan: ScanRecord; playback: Pl
       </div>
       <div className="g-speeds" role="group" aria-label="Replay speed">
         {SPEEDS.map((s) => (
-          <button key={s} type="button" aria-pressed={!following && speed === s} aria-label={speedLabel(s)} onClick={() => playback.setSpeed(s)}>
+          <button
+            key={s}
+            type="button"
+            aria-pressed={!following && speed === s}
+            aria-label={speedLabel(s)}
+            disabled={following}
+            title={following ? 'A running scan is shown in real time. Speeds apply to replays.' : undefined}
+            onClick={() => playback.setSpeed(s)}
+          >
             {SPEED_SHORT[s]}
           </button>
         ))}

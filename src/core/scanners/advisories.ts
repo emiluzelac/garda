@@ -1,8 +1,8 @@
-import { fetchJson } from '../http.ts';
+import { fetchJson, mapLimit } from '../http.ts';
 import { rateAdvisory } from '../severity.ts';
-import { osvQueryBatch, type PackageQuery } from '../sources.ts';
-import { ScanRecorder, stage } from '../trace.ts';
-import type { InventoryEntry, RanOn, ScanEvent, ScanRecord } from '../types.ts';
+import { osvQueryBatch, osvVuln, type PackageQuery } from '../sources.ts';
+import { errorMessage, ScanRecorder, stage } from '../trace.ts';
+import type { InventoryEntry, RanOn, ScanEvent, ScanRecord, Step } from '../types.ts';
 import { type Ecosystem, ECOSYSTEMS } from '../versions.ts';
 
 export const ADVISORY_STAGES = [
@@ -47,7 +47,7 @@ const GHSA_ECOSYSTEM: Record<string, Ecosystem> = {
 export interface AdvisoryScanInput {
   /** OSV ecosystem name, or empty for all. */
   ecosystem?: string;
-  /** Package versions from earlier dependency scans. */
+  /** Package versions that earlier scans found. */
   inventory: InventoryEntry[];
   ranOn: RanOn;
   token?: string;
@@ -58,7 +58,7 @@ export interface AdvisoryScanInput {
 
 /**
  * Reads the newest reviewed advisories from the GitHub Advisory Database and checks each one
- * against the package versions your earlier dependency scans found. An advisory becomes a
+ * against the package versions your earlier scans found. An advisory becomes a
  * finding only when OSV.dev confirms it affects a version you have.
  */
 export async function scanAdvisoryFeed(input: AdvisoryScanInput): Promise<ScanRecord> {
@@ -77,8 +77,8 @@ export async function scanAdvisoryFeed(input: AdvisoryScanInput): Promise<ScanRe
     subtitle: `GitHub Advisory Database · ${inventory.length} package versions in your inventory`,
     description:
       inventory.length > 0
-        ? `The newest reviewed advisories, checked against ${inventory.length} package versions from your dependency scans.`
-        : 'The newest reviewed advisories. Run a dependency scan first: with no inventory, nothing can be matched.',
+        ? `The newest reviewed advisories, checked against ${inventory.length} package versions from your earlier scans.`
+        : 'The newest reviewed advisories. Scan a package, lockfile, repository or machine first: with no package versions, nothing can be matched.',
     onEvent: input.onEvent,
     signal: input.signal,
     deadlineMs: 60_000,
@@ -128,17 +128,39 @@ export async function scanAdvisoryFeed(input: AdvisoryScanInput): Promise<ScanRe
       });
     }
 
+    const idsOf = (adv: GitHubAdvisory) => [adv.ghsa_id, adv.cve_id].filter(Boolean) as string[];
+    const affectedBy = (adv: GitHubAdvisory) =>
+      candidates.filter((c) => {
+        if (c.adv !== adv) return false;
+        const i = queryKey.get(`${c.entry.ecosystem}|${c.entry.name}|${c.entry.version}`);
+        return i !== undefined && (results[i] ?? []).some((id) => idsOf(adv).includes(id));
+      });
+
+    // OSV.dev imports new GitHub advisories with a delay. An advisory it has no record of yet matches
+    // nothing, which must not read as "does not affect your packages", so those are looked up by id.
+    const seenIds = new Set(results.flat());
+    const unmatched = advisories.filter((adv) => candidates.some((c) => c.adv === adv) && affectedBy(adv).length === 0 && !idsOf(adv).some((id) => seenIds.has(id)));
+    const osvRecord = new Map<GitHubAdvisory, { step: Step; known: boolean | null }>();
+    await mapLimit(unmatched, 6, async (adv) => {
+      const step = rec.step({ parent: matchStep, stage: 2, kind: 'api', label: `Advisory ${adv.ghsa_id}`, target: `api.osv.dev/v1/vulns/${adv.ghsa_id}` });
+      try {
+        const known = (await osvVuln(adv.ghsa_id, rec.signal)) !== null;
+        rec.end(step, known ? 'ok' : 'skipped', known ? undefined : { detail: 'OSV.dev has no record of this advisory yet.' });
+        osvRecord.set(adv, { step, known });
+      } catch (err) {
+        rec.end(step, 'error', { detail: errorMessage(err) });
+        osvRecord.set(adv, { step, known: null });
+      }
+    });
+
     for (const adv of advisories) {
-      const ids = [adv.ghsa_id, adv.cve_id].filter(Boolean) as string[];
       const packages = (adv.vulnerabilities ?? [])
         .map((v) => (v.package?.name ? `${v.package.ecosystem}:${v.package.name}` : null))
         .filter(Boolean)
         .join(', ');
       const mine = candidates.filter((c) => c.adv === adv);
-      const affected = mine.filter((c) => {
-        const i = queryKey.get(`${c.entry.ecosystem}|${c.entry.name}|${c.entry.version}`);
-        return i !== undefined && (results[i] ?? []).some((id) => ids.includes(id));
-      });
+      const used = [...new Set(mine.map((m) => m.entry.name))].join(', ');
+      const affected = affectedBy(adv);
       const ref = adv.cve_id ?? adv.ghsa_id;
       if (inventory.length === 0) {
         rec.check({
@@ -147,7 +169,19 @@ export async function scanAdvisoryFeed(input: AdvisoryScanInput): Promise<ScanRe
           category: 'Advisory feed',
           target: packages || adv.ghsa_id,
           status: 'not-checked',
-          note: 'No inventory to match against yet. Run a dependency scan first.',
+          note: 'No package versions to match against yet. Scan a package, lockfile, repository or machine first.',
+        });
+        continue;
+      }
+      const lookup = osvRecord.get(adv);
+      if (lookup && lookup.known !== true) {
+        rec.check({
+          parent: lookup.step,
+          name: `${ref}: not checked`,
+          category: 'Advisory feed',
+          target: packages || adv.ghsa_id,
+          status: 'not-checked',
+          note: `You use ${used}, but ${lookup.known === false ? 'OSV.dev has no record of this advisory yet' : 'Garda could not ask OSV.dev about this advisory'}, so your versions could not be matched against it.`,
         });
         continue;
       }
@@ -158,9 +192,7 @@ export async function scanAdvisoryFeed(input: AdvisoryScanInput): Promise<ScanRe
           category: 'Advisory feed',
           target: packages || adv.ghsa_id,
           status: 'passed',
-          note: mine.length
-            ? `You use ${[...new Set(mine.map((m) => m.entry.name))].join(', ')}, but not an affected version.`
-            : `Affects ${packages || 'packages you do not use'}.`,
+          note: mine.length ? `You use ${used}, but not an affected version.` : `Affects ${packages || 'packages you do not use'}.`,
         });
         continue;
       }
@@ -173,7 +205,9 @@ export async function scanAdvisoryFeed(input: AdvisoryScanInput): Promise<ScanRe
         numericScore: adv.cvss?.score,
       });
       for (const hit of affected) {
-        const patched = adv.vulnerabilities?.find((v) => v.package?.name?.toLowerCase() === hit.entry.name.toLowerCase())?.first_patched_version;
+        const patched = adv.vulnerabilities?.find(
+          (v) => GHSA_ECOSYSTEM[v.package?.ecosystem ?? ''] === hit.entry.ecosystem && v.package?.name?.toLowerCase() === hit.entry.name.toLowerCase()
+        )?.first_patched_version;
         rec.check({
           parent: matchStep,
           name: `${ref} affects ${hit.entry.name}@${hit.entry.version}`,

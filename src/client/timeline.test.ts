@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Check, Finding, ScanRecord, Severity, Step } from '../core/types.ts';
-import { activityAt, computeLayout, defaultSpeed, formatClock, formatMs, KIND_LABEL, snapshotAt, SPEEDS, speedLabel, worstSeverity } from './timeline.ts';
+import { activityAt, computeLayout, defaultSpeed, findingsAt, formatClock, formatMs, KIND_LABEL, snapshotAt, SPEEDS, speedLabel, stepStatusAt, worstSeverity } from './timeline.ts';
 
 function step(id: string, parentId: string | null, stage: number, kind: Step['kind'], startMs: number, endMs: number | null, status: Step['status'] = 'ok'): Step {
   return { id, parentId, stage, kind, label: `step ${id}`, startMs, endMs, status };
@@ -305,6 +305,44 @@ test('formatClock: seconds with milliseconds, minutes after a minute', () => {
   assert.equal(formatClock(61_500), '1:01.500');
   assert.equal(formatClock(119_999.6), '2:00.000'); // never "1:60.000"
   assert.equal(formatClock(600_000), '10:00.000');
+});
+
+test('findingsAt: only the findings the replay has reached', () => {
+  const scan = sampleScan();
+  const onS3 = scan.findings.filter((f) => f.stepId === 's3');
+  assert.deepEqual(findingsAt(onS3, 59), []);
+  assert.deepEqual(
+    findingsAt(onS3, 65).map((f) => f.id),
+    ['f2']
+  );
+  assert.deepEqual(
+    findingsAt(onS3, 70).map((f) => f.id),
+    ['f2', 'f3']
+  );
+});
+
+test('stepStatusAt: in flight until the step ends, then how it ended', () => {
+  const scan = sampleScan();
+  const at = (id: string, ms: number) =>
+    stepStatusAt(
+      scan.steps.find((s) => s.id === id)!,
+      scan.findings,
+      ms
+    );
+  assert.equal(at('s2', 30), 'running');
+  assert.equal(at('s2', 50), 'ok');
+  assert.equal(at('s3', 75), 'running'); // its findings are reached, but it has not ended
+  assert.equal(at('s3', 80), 'finding');
+  assert.equal(at('s6', 1_000), 'running'); // never ended
+  assert.equal(at('s7', 50), 'skipped');
+  assert.equal(at('s5', 80), 'finding');
+});
+
+test('stepStatusAt: a step a later finding marked reads OK until that finding', () => {
+  const late = step('s8', 's1', 1, 'http', 10, 30, 'finding');
+  const findings = [finding('f9', 's8', 40, 'medium')];
+  assert.equal(stepStatusAt(late, findings, 35), 'ok');
+  assert.equal(stepStatusAt(late, findings, 40), 'finding');
 });
 
 test('KIND_LABEL names every step kind', () => {

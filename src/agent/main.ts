@@ -14,10 +14,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ManifestError, parseManifest } from '../core/manifests.ts';
+import { scanPath } from '../core/routes.ts';
 import { auditPackages } from '../core/scanners/dependencies.ts';
-import { ScanRecorder, stage } from '../core/trace.ts';
-import type { InventoryEntry, ScanEvent, ScanRecord, Severity, Step } from '../core/types.ts';
+import { abortReason, ScanRecorder, stage } from '../core/trace.ts';
+import type { InventoryEntry, ScanRecord, Severity, Step } from '../core/types.ts';
 import { isLoopback, type Listener, parseListeners } from './listeners.ts';
+import { api, type Connection, Uploader } from './upload.ts';
 
 /** Replaced with the server's address when the server hands this file out. */
 const PRESET_SERVER = '__GARDA_SERVER_URL__';
@@ -79,7 +81,7 @@ function parseArgs(argv: string[]): Args {
   }
   if (out.upload) {
     if (!out.server) usage('No server given. Pass --server https://your-garda-host.');
-    if (!/^garda_[A-Za-z0-9_-]{20,}$/.test(out.token)) usage('No valid agent token. Create one in Garda under New scan → This machine.');
+    if (!/^garda_[A-Za-z0-9_-]{20,}$/.test(out.token)) usage('No valid agent token. Create one in Garda under New scan → Machine.');
     out.server = out.server.replace(/\/+$/, '');
   } else if (!out.out) {
     usage('--no-upload needs --out FILE.');
@@ -93,9 +95,10 @@ interface CmdResult {
   stderr: string;
 }
 
-function runCmd(cmd: string, args: string[], timeoutMs = 8000): Promise<CmdResult> {
+/** Runs a command; `signal` (the scan's) ends it at once when the scan is stopped. */
+function runCmd(cmd: string, args: string[], signal: AbortSignal, timeoutMs = 8000): Promise<CmdResult> {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, signal }, (err, stdout, stderr) => {
       resolve({ ok: !err, stdout: String(stdout ?? ''), stderr: String(stderr ?? err?.message ?? '') });
     });
   });
@@ -136,7 +139,7 @@ async function collectListeners(rec: ScanRecorder, parent: Step, platform: NodeJ
           ];
   for (const a of attempts) {
     const step = rec.step({ parent, stage: LANE.inspect, kind: 'host', label: `${a.cmd} ${a.args.join(' ')}`, detail: 'Listening TCP ports' });
-    const res = await runCmd(a.cmd, a.args);
+    const res = await runCmd(a.cmd, a.args, rec.signal);
     if (!res.ok && !res.stdout) {
       rec.end(step, 'error', { detail: res.stderr.split('\n')[0]?.slice(0, 200) || `${a.cmd} failed` });
       continue;
@@ -144,12 +147,12 @@ async function collectListeners(rec: ScanRecorder, parent: Step, platform: NodeJ
     let listeners = parseListeners(res.stdout, a.format);
     if (platform === 'darwin') {
       // netstat has every port but no names; lsof names the ones this user owns.
-      const names = await runCmd('lsof', ['-iTCP', '-sTCP:LISTEN', '-nP']);
+      const names = await runCmd('lsof', ['-iTCP', '-sTCP:LISTEN', '-nP'], rec.signal);
       const byPort = new Map(parseListeners(names.stdout, 'lsof').map((l) => [l.port, l.proc]));
       listeners = listeners.map((l) => ({ ...l, proc: byPort.get(l.port) ?? null }));
     }
     if (platform === 'win32') {
-      const tasks = await runCmd('tasklist', ['/fo', 'csv', '/nh']);
+      const tasks = await runCmd('tasklist', ['/fo', 'csv', '/nh'], rec.signal);
       const byPid = new Map<string, string>();
       for (const line of tasks.stdout.split(/\r?\n/)) {
         const m = /^"([^"]+)","(\d+)"/.exec(line.trim());
@@ -218,7 +221,7 @@ function checkListeners(rec: ScanRecorder, step: Step, hostname: string, listene
 
 async function inspect(rec: ScanRecorder, parent: Step, label: string, cmd: string, args: string[]): Promise<{ step: Step; res: CmdResult }> {
   const step = rec.step({ parent, stage: LANE.inspect, kind: 'host', label: `${cmd.split('/').pop()} ${args.join(' ')}`.trim(), detail: label });
-  const res = await runCmd(cmd, args);
+  const res = await runCmd(cmd, args, rec.signal);
   rec.end(step, res.ok || res.stdout ? 'ok' : 'error', res.ok || res.stdout ? undefined : { detail: res.stderr.split('\n')[0]?.slice(0, 200) });
   return { step, res };
 }
@@ -782,71 +785,6 @@ async function auditDirectory(rec: ScanRecorder, parent: Step, dir: string): Pro
 }
 
 // ----------------------------------------------------------------------------------------------
-// Upload
-// ----------------------------------------------------------------------------------------------
-
-async function api<T>(args: Args, pathname: string, body: unknown): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const res = await fetch(`${args.server}${pathname}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${args.token}`, 'User-Agent': `garda-agent/${AGENT_VERSION}` },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (res.status === 401) throw Object.assign(new Error('The server refused the agent token (revoked or mistyped).'), { fatal: true });
-      if (!res.ok) throw new Error(`The server answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
-      return (await res.json()) as T;
-    } catch (err) {
-      lastError = err;
-      if ((err as { fatal?: boolean }).fatal) break;
-      await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
-    }
-  }
-  throw lastError;
-}
-
-class Uploader {
-  private queue: ScanEvent[] = [];
-  private timer: ReturnType<typeof setInterval> | null = null;
-  private sending: Promise<void> = Promise.resolve();
-  failed: Error | null = null;
-
-  constructor(
-    private readonly args: Args,
-    private readonly scanId: string
-  ) {}
-
-  start(): void {
-    this.timer = setInterval(() => void this.flush(), 300);
-  }
-
-  push(event: ScanEvent): void {
-    this.queue.push(event);
-  }
-
-  flush(): Promise<void> {
-    this.sending = this.sending.then(async () => {
-      while (this.queue.length && !this.failed) {
-        const batch = this.queue.splice(0, 1000);
-        try {
-          await api(this.args, `/api/agent/scans/${encodeURIComponent(this.scanId)}/events`, { events: batch });
-        } catch (err) {
-          this.failed = err instanceof Error ? err : new Error(String(err));
-        }
-      }
-    });
-    return this.sending;
-  }
-
-  async stop(): Promise<void> {
-    if (this.timer) clearInterval(this.timer);
-    await this.flush();
-  }
-}
-
-// ----------------------------------------------------------------------------------------------
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
@@ -854,12 +792,15 @@ async function main(): Promise<void> {
   const hostname = os.hostname();
   const osLabel = `${platform === 'darwin' ? 'macOS' : platform === 'win32' ? 'Windows' : platform === 'linux' ? 'Linux' : platform} ${os.release()} (${os.arch()})`;
 
+  // Aborted by Ctrl-C, or when the server answers that the scan was stopped in Garda.
+  const stopScan = new AbortController();
   let scanId = `agent-local-${Date.now().toString(36)}`;
   let uploader: Uploader | null = null;
   if (args.upload) {
-    const created = await api<{ scanId: string }>(args, '/api/agent/scans', { hostname, platform, arch: os.arch(), release: os.release(), agentVersion: AGENT_VERSION });
+    const conn: Connection = { server: args.server, token: args.token, userAgent: `garda-agent/${AGENT_VERSION}` };
+    const created = await api<{ scanId: string }>(conn, '/api/agent/scans', { hostname, platform, arch: os.arch(), release: os.release(), agentVersion: AGENT_VERSION });
     scanId = created.scanId;
-    uploader = new Uploader(args, scanId);
+    uploader = new Uploader(conn, scanId, (reason) => stopScan.abort(reason));
     uploader.start();
   }
 
@@ -873,11 +814,15 @@ async function main(): Promise<void> {
     title: hostname,
     subtitle: `Machine agent · ${osLabel}`,
     description: `Ran on ${hostname} as ${os.userInfo().username}${process.getuid?.() === 0 ? ' (root)' : ''}; dependency files under ${args.dir}.`,
-    onEvent: (e) => uploader?.push(e),
+    // The recorder's own end event is not sent: the one sent below carries the inventory too.
+    onEvent: (e) => {
+      if (e.type !== 'end') uploader?.push(e);
+    },
+    signal: stopScan.signal,
     deadlineMs: 5 * 60_000,
   });
 
-  const sigint = () => rec.fail(new Error('Stopped with Ctrl-C.'));
+  const sigint = () => stopScan.abort(new Error('Stopped with Ctrl-C.'));
   process.once('SIGINT', sigint);
 
   let scan: ScanRecord;
@@ -899,7 +844,8 @@ async function main(): Promise<void> {
     rec.end(root, 'ok');
     scan = { ...rec.finish(), inventory };
   } catch (err) {
-    scan = rec.fail(err);
+    // A stopped scan can fail with whatever the interrupted command or request threw; the reason it stopped is the better message.
+    scan = rec.fail(rec.signal.aborted ? abortReason(rec.signal) : err);
   }
   process.removeListener('SIGINT', sigint);
 
@@ -912,15 +858,17 @@ async function main(): Promise<void> {
 
   const counts = { critical: 0, high: 0, medium: 0, low: 0 } as Record<Severity, number>;
   for (const f of scan.findings) counts[f.severity] += 1;
+  // Stop can come after the scan's last event; then the server refuses the final upload, and Garda keeps what it had.
+  const ended = uploader?.stopped ? `Stopped: ${uploader.stopped.message}` : scan.status === 'finished' ? 'Done' : `Stopped: ${scan.error}`;
   console.log(
-    `${scan.status === 'finished' ? 'Done' : `Stopped: ${scan.error}`} in ${(scan.durationMs / 1000).toFixed(1)} s: ${scan.checks.length} checks, ` +
+    `${ended} in ${(scan.durationMs / 1000).toFixed(1)} s: ${scan.checks.length} checks, ` +
       `${scan.findings.length} findings (${counts.critical} critical, ${counts.high} high, ${counts.medium} medium, ${counts.low} low).`
   );
   if (uploader?.failed) {
     console.error(`Upload failed: ${uploader.failed.message}${args.out ? '' : ' Run again with --out scan.json to keep a copy.'}`);
     process.exitCode = 1;
   } else if (uploader) {
-    console.log(`Open it in Garda: ${args.server}/#scan=${encodeURIComponent(scanId)}`);
+    console.log(`Open it in Garda: ${args.server}${scanPath(scan)}`);
   }
   if (args.out) console.log(`Saved ${args.out}`);
 }

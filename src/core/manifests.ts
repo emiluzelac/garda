@@ -93,7 +93,10 @@ function parsePackageJson(text: string): ParsedManifest {
     if (!deps || typeof deps !== 'object' || Array.isArray(deps)) continue;
     for (const [name, raw] of Object.entries(deps as Record<string, unknown>)) {
       if (typeof raw !== 'string') continue;
-      packages.push({ ecosystem: 'npm', name, spec: parseNpmSpec(raw) });
+      // An alias ("my-alias": "npm:real-pkg@^1.2.0") installs real-pkg: check that package.
+      const alias = /^npm:((?:@[^/@\s]+\/)?[^@\s]+)(?:@(.*))?$/i.exec(raw.trim());
+      if (alias) packages.push({ ecosystem: 'npm', name: alias[1], spec: parseNpmSpec(alias[2] ?? '') });
+      else packages.push({ ecosystem: 'npm', name, spec: parseNpmSpec(raw) });
     }
   }
   return { format: 'package.json', lockfile: false, packages };
@@ -104,12 +107,14 @@ function parseNpmLock(text: string, name: string): ParsedManifest {
   const packages: ManifestPackage[] = [];
   const modern = json.packages;
   if (modern && typeof modern === 'object' && !Array.isArray(modern)) {
-    for (const [path, meta] of Object.entries(modern as Record<string, { version?: string; link?: boolean; resolved?: string }>)) {
+    for (const [path, meta] of Object.entries(modern as Record<string, { name?: string; version?: string; link?: boolean; resolved?: string }>)) {
       if (!path || !meta || typeof meta !== 'object' || meta.link) continue;
       const idx = path.lastIndexOf('node_modules/');
       if (idx === -1 || typeof meta.version !== 'string') continue;
       if (meta.resolved && !/^https?:/.test(meta.resolved)) continue;
-      packages.push({ ecosystem: 'npm', name: path.slice(idx + 'node_modules/'.length), spec: exact(meta.version) });
+      // An alias ("my-alias": "npm:real-pkg@1.2.3") is installed under the alias; `name` is the published package.
+      const name = typeof meta.name === 'string' && meta.name ? meta.name : path.slice(idx + 'node_modules/'.length);
+      packages.push({ ecosystem: 'npm', name, spec: exact(meta.version) });
     }
   } else {
     const walk = (deps: unknown) => {
@@ -126,12 +131,13 @@ function parseNpmLock(text: string, name: string): ParsedManifest {
   return { format: name, lockfile: true, packages };
 }
 
-/** "@scope/name@range" or "name@npm:range" → "@scope/name". */
+/** "@scope/name@range" or "name@npm:range" → "@scope/name"; an alias, "alias@npm:real@range", → "real". */
 function npmNameFromDescriptor(descriptor: string): string | null {
   const d = descriptor.trim().replace(/^"|"$/g, '');
   const at = d.indexOf('@', d.startsWith('@') ? 1 : 0);
   if (at <= 0) return null;
-  return d.slice(0, at);
+  const aliased = /^npm:((?:@[^/@]+\/)?[^/@]+)@/.exec(d.slice(at + 1));
+  return aliased ? aliased[1] : d.slice(0, at);
 }
 
 function parseYarnLock(text: string): ParsedManifest {
@@ -277,7 +283,14 @@ function parseTomlPackages(text: string, ecosystem: Ecosystem, format: string): 
     const source = /^source\s*=\s*(.+)$/m.exec(body)?.[1] ?? '';
     if (!name || !version) continue;
     if (format === 'Cargo.lock' && !/registry\+|sparse\+/.test(source)) continue;
-    if (format === 'uv.lock' && /editable|virtual|directory|path\s*=/.test(source)) continue;
+    // uv names every source; only `registry` ones come from a package index (not git, path, url, editable or virtual).
+    if (format === 'uv.lock' && !/[{,]\s*registry\s*=/.test(source)) continue;
+    // Poetry writes a [package.source] table for anything not from PyPI; `legacy` is another package index.
+    if (format === 'poetry.lock') {
+      const sourceTable = block.split(/^\[/m).find((part) => part.startsWith('package.source]'));
+      const type = sourceTable ? /^type\s*=\s*"([^"]+)"/m.exec(sourceTable)?.[1] : undefined;
+      if (type && type !== 'legacy') continue;
+    }
     packages.push({ ecosystem, name, spec: exact(version) });
   }
   return { format, lockfile: true, packages };
@@ -310,20 +323,28 @@ function parseGoMod(text: string): ParsedManifest {
 function parseCargoToml(text: string): ParsedManifest {
   const packages: ManifestPackage[] = [];
   let section = '';
-  let tableDep: string | null = null;
+  // A `[dependencies.<name>]` table, read to its end: `package = "real"` may come after the version.
+  let tableDep: { name: string; version?: string; rename?: string } | null = null;
+  const flushTable = () => {
+    if (tableDep?.version) packages.push({ ecosystem: 'crates.io', name: tableDep.rename ?? tableDep.name, spec: parseCargoSpec(tableDep.version) });
+    tableDep = null;
+  };
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.replace(/\s#.*$/, '').trim();
     if (!line || line.startsWith('#')) continue;
     const header = /^\[(.+)\]$/.exec(line);
     if (header) {
+      flushTable();
       section = header[1].trim();
       const dotted = /(?:^|\.)(?:dev-|build-)?dependencies\.([A-Za-z0-9_-]+)$/.exec(section);
-      tableDep = dotted ? dotted[1] : null;
+      tableDep = dotted ? { name: dotted[1] } : null;
       continue;
     }
     if (tableDep) {
       const v = /^version\s*=\s*"([^"]+)"/.exec(line);
-      if (v) packages.push({ ecosystem: 'crates.io', name: tableDep, spec: parseCargoSpec(v[1]) });
+      if (v) tableDep.version = v[1];
+      const rename = /^package\s*=\s*"([^"]+)"/.exec(line);
+      if (rename) tableDep.rename = rename[1];
       continue;
     }
     if (!/(?:^|\.)(?:dev-|build-)?dependencies$/.test(section)) continue;
@@ -347,6 +368,7 @@ function parseCargoToml(text: string): ParsedManifest {
         });
     }
   }
+  flushTable();
   return { format: 'Cargo.toml', lockfile: false, packages };
 }
 

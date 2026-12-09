@@ -4,7 +4,7 @@ import path from 'node:path';
 import { allDocs, DOCS_NAV, docPath } from './nav.ts';
 import { type ChromeIcons, pageHtml, searchIndex } from './page.ts';
 import { type ContentIcons, headingId, plainText, renderDoc } from './render.ts';
-import { loadDocs } from './vitePlugin.ts';
+import { checkFragments, loadDocs } from './vitePlugin.ts';
 
 const ICONS: ContentIcons = {
   copy: '<i>copy</i>',
@@ -89,6 +89,17 @@ test('links to other repository files go to GitHub; outside links stay as they a
   assert.match(doc.html, /href="https:\/\/www\.rfc-editor\.org\/rfc\/rfc7208"/);
 });
 
+test('a link to a heading that is not there fails the build, on the same page or another', () => {
+  const domain = render('# Domain scan\n\n## SPF\n\n[ok](#spf) [scan](../reading-a-scan.md#the-trace)\n');
+  const reading = render('# Reading a scan\n\n## The trace\n', 'reading-a-scan.md');
+  assert.doesNotThrow(() => checkFragments([domain, reading]));
+  assert.doesNotThrow(() => checkFragments([domain]), 'a page not written yet cannot be checked');
+  const wrongHere = render('# T\n\n## SPF\n\n[x](#dkim)\n');
+  assert.throws(() => checkFragments([wrongHere]), /links to #dkim in docs\/scans\/domain\.md/);
+  const wrongThere = render('# T\n\n[x](../reading-a-scan.md#the-lanes)\n');
+  assert.throws(() => checkFragments([wrongThere, reading]), /#the-lanes in docs\/reading-a-scan\.md/);
+});
+
 test('a broken link fails the build', () => {
   assert.throws(() => render('# T\n\n[x](../nowhere.md)\n'), /not a docs page in the nav/);
   assert.throws(() => render('# T\n\n[x](../../../outside.txt)\n'), /leaves the repository/);
@@ -122,6 +133,8 @@ test('a one-row table is shown as key-fact tiles', () => {
   const doc = render('# T\n\n| Runs in | Address |\n| --- | --- |\n| Browser or server | `/dns/example.com` |\n');
   assert.match(doc.html, /<dl class="d-facts"><div class="d-fact"><dt>Runs in<\/dt><dd>Browser or server<\/dd><\/div>/);
   assert.doesNotMatch(doc.html, /<table/);
+  const long = render('# T\n\n| Runs in | Address |\n| --- | --- |\n| Server | `/lockfile/package-lock.json` |\n');
+  assert.match(long.html, /<code>\/lockfile<wbr>\/package-lock\.json<\/code>/, 'a long address may wrap before a slash, not before the first one');
 });
 
 test('GitHub alert quotes become callouts; plain quotes stay quotes', () => {

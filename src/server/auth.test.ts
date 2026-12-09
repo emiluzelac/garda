@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
   clearedSessionCookie,
+  envPasscodeGeneration,
   FailureLimiter,
   hashPasscode,
   issueSession,
@@ -176,4 +177,17 @@ test('FailureLimiter keeps at most 10,000 keys, dropping the oldest', () => {
   assert.equal(limiter.retryAfter('key-0', 1), 0); // evicted
   assert.ok(limiter.retryAfter('key-1', 1) > 0);
   assert.ok(limiter.retryAfter('key-10000', 1) > 0);
+});
+
+test('envPasscodeGeneration is stable for one passcode and key, and changes with either', () => {
+  const g = envPasscodeGeneration(KEY, 'correct horse battery');
+  assert.ok(Number.isSafeInteger(g) && g >= 0);
+  assert.equal(envPasscodeGeneration(KEY, 'correct horse battery'), g);
+  assert.notEqual(envPasscodeGeneration(KEY, 'correct horse battery!'), g);
+  assert.notEqual(envPasscodeGeneration(Buffer.alloc(32, 8), 'correct horse battery'), g);
+
+  // A session made under one passcode is not valid under another.
+  const token = issueSession(KEY, g, NOW);
+  assert.equal(verifySession(KEY, g, token, NOW), true);
+  assert.equal(verifySession(KEY, envPasscodeGeneration(KEY, 'a different passcode'), token, NOW), false);
 });

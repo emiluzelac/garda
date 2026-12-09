@@ -397,7 +397,7 @@ function NewScanBody({ backend, onClose, onStarted }: { backend: Backend; onClos
                 <input type="radio" name="kind" className="g-sr" value={id} checked={kind === id} disabled={off} onChange={() => choose(id)} />
                 <Icon size={24} aria-hidden={true} />
                 <span className="g-kind-n">{name}</span>
-                <span className="g-kind-w">{needsServer && !server ? 'Needs a Garda server' : noInventory ? 'Scan a package, lockfile or repository first' : what}</span>
+                <span className="g-kind-w">{needsServer && !server ? 'Needs a Garda server' : noInventory ? 'Needs package versions from earlier scans' : what}</span>
               </label>
             );
           })}
@@ -421,7 +421,7 @@ function NewScanBody({ backend, onClose, onStarted }: { backend: Backend; onClos
             )}
             {kind === 'dependencies' && (
               <FileDrop
-                accept=".json,.lock,.yaml,.yml,.txt,.toml,.mod"
+                accept=".json,.lock,.yaml,.yml,.txt,.in,.toml,.mod"
                 max={MAX_UPLOAD_BYTES}
                 file={file}
                 onFile={setFile}

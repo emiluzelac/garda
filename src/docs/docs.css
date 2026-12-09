@@ -467,10 +467,14 @@ body.d {
   color: var(--g-ink-3);
   min-width: 132px;
 }
-.d-table code,
-.d-fact code {
+.d-table code {
   overflow-wrap: normal;
   white-space: nowrap;
+}
+/* An address in a tile breaks only where the build put a <wbr>: before a slash. */
+.d-fact code {
+  overflow-wrap: normal;
+  white-space: normal;
 }
 .d-table td[data-result] .g-badge {
   vertical-align: 1px;

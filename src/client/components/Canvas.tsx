@@ -2,7 +2,7 @@ import { MagnifierZoomInLinear, MagnifierZoomOutLinear, MaximizeLinear } from '@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ScanRecord, StepKind } from '../../core/types.ts';
 import { ACCENT, INK, INK_2, KIND_COLOR, LINE_2, NODATA, OK_INK, PROBLEM_INK, rgba, SEVERITY_COLOR } from '../palette.ts';
-import { formatMs, KIND_LABEL, type Layout, type LayoutNode, type Snapshot, worstSeverity } from '../timeline.ts';
+import { findingsAt, formatMs, KIND_LABEL, type Layout, type LayoutNode, type Snapshot, worstSeverity } from '../timeline.ts';
 
 interface CanvasProps {
   scan: ScanRecord;
@@ -466,6 +466,7 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
   };
 
   const hovered = hover ? layout.byId.get(hover.id) : null;
+  const hoveredFindings = hovered ? findingsAt(hovered.findings, snapshot.playheadMs).length : 0;
   const kinds = useMemo(() => {
     const counts = new Map<StepKind, number>();
     for (const s of scan.steps) counts.set(s.kind, (counts.get(s.kind) ?? 0) + 1);
@@ -549,7 +550,7 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
                 : hovered.step.endMs === null || hovered.step.endMs > snapshot.playheadMs
                   ? 'running'
                   : `took ${formatMs(hovered.step.endMs - hovered.step.startMs)}`}
-              {hovered.findings.length > 0 && ` · ${hovered.findings.length} finding${hovered.findings.length > 1 ? 's' : ''}`}
+              {hoveredFindings > 0 && ` · ${hoveredFindings} finding${hoveredFindings > 1 ? 's' : ''}`}
             </p>
           </div>
         )}

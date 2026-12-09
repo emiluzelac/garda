@@ -182,10 +182,10 @@ function GateBrand() {
 
 const TYPE_WORD: Record<ScanSummary['sourceType'], string> = {
   web: 'Website',
-  dependencies: 'Dependencies',
+  dependencies: 'Lockfile',
   package: 'Package',
   github: 'Repository',
-  dns: 'DNS',
+  dns: 'Domain',
   advisories: 'Advisories',
   agent: 'Machine',
 };
@@ -198,6 +198,10 @@ function pickerLabel(s: ScanSummary): string {
 
 function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => void }) {
   const [summaries, setSummaries] = useState<ScanSummary[] | null>(null);
+  /** Why the saved scans could not be listed, when they could not. */
+  const [listError, setListError] = useState<string | null>(null);
+  /** Scans this browser finished but could not store, with the reason. */
+  const [unsaved, setUnsaved] = useState<ReadonlyMap<string, string>>(new Map());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   /** An address that names no scan here, kept as typed so it can offer to run that scan. */
   const [unmatched, setUnmatched] = useState<string | null>(null);
@@ -218,7 +222,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
   const panes = useMedia('(min-width: 1100px) and (min-height: 700px)');
   const clock = useClock();
 
-  /** Scans running right now, as their events arrive. */
+  /** Scans running right now, as their events arrive, and finished ones the browser could not store. */
   const live = useRef(new Map<string, ScanRecord>());
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
@@ -256,7 +260,11 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
         setSummaries(list);
         followAddress(list);
       })
-      .catch(() => !stop && setSummaries([]));
+      .catch((err: unknown) => {
+        if (stop) return;
+        setSummaries([]);
+        setListError(err instanceof Error ? err.message : String(err));
+      });
 
     const upsert = (summary: ScanSummary) =>
       setSummaries((cur) => {
@@ -294,8 +302,20 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
               if (rec && rec.id === selectedRef.current) setScan(rec);
             });
           break;
+        case 'scan-unsaved':
+          live.current.set(msg.scan.id, msg.scan);
+          upsert(summarizeScan(msg.scan));
+          setUnsaved((cur) => new Map(cur).set(msg.scan.id, msg.error));
+          if (msg.scan.id === selectedRef.current) setScan(msg.scan);
+          break;
         case 'scan-deleted':
           live.current.delete(msg.scanId);
+          setUnsaved((cur) => {
+            if (!cur.has(msg.scanId)) return cur;
+            const next = new Map(cur);
+            next.delete(msg.scanId);
+            return next;
+          });
           setSummaries((cur) => (cur ?? []).filter((s) => s.id !== msg.scanId));
           if (msg.scanId === selectedRef.current) setSelectedId(null);
           break;
@@ -383,6 +403,8 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
     [layout]
   );
   const playback = usePlayback(scan, reducedMotion);
+  const playheadRef = useRef(playback.playhead);
+  playheadRef.current = playback.playhead;
   const snapshot = useMemo(() => (scan ? snapshotAt(scan, playback.playhead) : null), [scan, playback.playhead]);
 
   // The rail re-renders when something new crosses the playhead, not on every frame.
@@ -478,7 +500,8 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
     (stepId: string) => {
       setSelectedStepId(stepId);
       const node = layout?.byId.get(stepId);
-      const worst = node?.findings[0];
+      // During a replay, only what the replay has reached: a later finding would close the drawer at once.
+      const worst = node?.findings.find((f) => f.atMs <= playheadRef.current);
       setDrawer(worst ? { kind: 'finding', id: worst.id } : { kind: 'step', id: stepId });
     },
     [layout]
@@ -651,6 +674,11 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
               </span>
             </header>
             {scan.status === 'failed' && scan.error && <p className="g-note g-fail">{scan.error}</p>}
+            {unsaved.has(scan.id) && (
+              <p className="g-note g-fail" role="alert">
+                {unsaved.get(scan.id)} The scan stays here until you leave or reload this page: download it to keep a copy.
+              </p>
+            )}
             <Canvas
               scan={scan}
               layout={layout}
@@ -721,6 +749,18 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
                   )}
                 </div>
               </>
+            ) : listError && summaries.length === 0 ? (
+              <>
+                <h2 id="g-empty-h">Scans could not be loaded</h2>
+                <p className="g-error" role="alert">
+                  <StateIcon state="problem" size={16} />
+                  <span>{listError}</span>
+                </p>
+                <button type="button" className="g-btn" data-primary="" data-size="lg" onClick={() => setNewOpen(true)}>
+                  <AddCircleLinear size={20} aria-hidden="true" />
+                  New scan
+                </button>
+              </>
             ) : missing ? (
               <>
                 <h2 id="g-empty-h">That scan is not here</h2>
@@ -746,7 +786,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
           </div>
         </section>
       )}
-      <Drawer scan={scan} layout={layout} target={drawer} docked={panes} onClose={closeDrawer} />
+      <Drawer scan={scan} layout={layout} target={drawer} playheadMs={playback.playhead} docked={panes} onClose={closeDrawer} />
       <NewScanDialog open={newOpen} backend={backend} onClose={() => setNewOpen(false)} onStarted={started} />
       <ConfirmDialog
         open={deleting !== null}

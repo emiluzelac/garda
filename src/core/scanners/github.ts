@@ -48,7 +48,7 @@ const DEPENDENCY_FILES = [
 export interface GitHubScanInput {
   repository: string;
   ranOn: RanOn;
-  /** Server only: raises GitHub's limit from 60 to 5,000 requests an hour. */
+  /** Server only: raises GitHub's limit from 60 to 5,000 requests an hour, and lets the scan read private repositories the token can see. */
   token?: string;
   id?: string;
   onEvent?: (event: ScanEvent) => void;
@@ -74,6 +74,7 @@ export async function scanGitHubRepository(input: GitHubScanInput): Promise<Scan
   const headers: Record<string, string> = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
   if (input.token) headers.Authorization = `Bearer ${input.token}`;
   const api = (path: string) => `https://api.github.com/repos/${slug}${path}`;
+  const explain = (err: unknown) => explainGitHub(err, Boolean(input.token));
 
   const rec = new ScanRecorder({
     id: input.id ?? `gh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -95,11 +96,11 @@ export async function scanGitHubRepository(input: GitHubScanInput): Promise<Scan
     const dotGithubStep = rec.step({ parent: root, stage: 1, kind: 'api', label: 'The .github folder', target: `api.github.com/repos/${slug}/contents/.github` });
 
     const [repo, listing, dotGithub] = await Promise.all([
-      rec.track(repoStep, fetchJson<RepoPayload>(api(''), { headers, signal: rec.signal }).catch(explainGitHub)),
-      rec.track(rootStep, fetchJson<Listing>(api('/contents'), { headers, signal: rec.signal }).catch(explainGitHub)),
-      rec.track(dotGithubStep, fetchJson<Listing>(api('/contents/.github'), { headers, signal: rec.signal }).catch(explainGitHub), (r) => (r ? 'ok' : 'skipped')),
+      rec.track(repoStep, fetchJson<RepoPayload>(api(''), { headers, signal: rec.signal }).catch(explain)),
+      rec.track(rootStep, fetchJson<Listing>(api('/contents'), { headers, signal: rec.signal }).catch(explain)),
+      rec.track(dotGithubStep, fetchJson<Listing>(api('/contents/.github'), { headers, signal: rec.signal }).catch(explain), (r) => (r ? 'ok' : 'skipped')),
     ]);
-    if (!repo) throw new Error(`GitHub has no public repository named ${slug}.`);
+    if (!repo) throw new Error(input.token ? `GitHub has no repository named ${slug} that GITHUB_TOKEN can read.` : `GitHub has no public repository named ${slug}.`);
     rec.setMeta({ title: repo.full_name, sourceTarget: repo.full_name, description: repo.description ?? '' });
 
     const files = new Set((listing ?? []).map((f) => f.name.toLowerCase()));
@@ -131,7 +132,8 @@ export async function scanGitHubRepository(input: GitHubScanInput): Promise<Scan
             category: 'Disclosure policy',
             description: 'Without a SECURITY.md, people who find a vulnerability have no private way to report it and may open a public issue instead.',
             evidence: 'No SECURITY.md in the repository root, .github/ or docs/.',
-            remediation: 'Add SECURITY.md with a private contact (or enable private vulnerability reporting) and the versions you support.',
+            remediation:
+              'Add SECURITY.md that names a private way to report a vulnerability (an email address, or GitHub private vulnerability reporting) and the versions you support.',
             target: `${repo.full_name}/SECURITY.md`,
             referenceUrl: 'https://docs.github.com/code-security/getting-started/adding-a-security-policy-to-your-repository',
           },
@@ -227,31 +229,42 @@ export async function scanGitHubRepository(input: GitHubScanInput): Promise<Scan
         note: `Looked for ${DEPENDENCY_FILES.join(', ')}.`,
       });
     } else {
+      // With a token the file comes through the contents API, which also reads private repositories;
+      // without one the raw host serves it and spares the 60 API requests an hour.
+      const viaApi = Boolean(input.token);
       const fileStep = rec.step({
         parent: rootStep,
         stage: 1,
-        kind: 'http',
+        kind: viaApi ? 'api' : 'http',
         label: `Read ${depFile}`,
-        target: `raw.githubusercontent.com/${repo.full_name}/${repo.default_branch}/${depFile}`,
+        target: viaApi ? `api.github.com/repos/${repo.full_name}/contents/${depFile}` : `raw.githubusercontent.com/${repo.full_name}/${repo.default_branch}/${depFile}`,
       });
-      const content = await rec.track(
-        fileStep,
-        fetchText(`https://raw.githubusercontent.com/${repo.full_name}/${encodeURIComponent(repo.default_branch)}/${depFile}`, {
-          signal: rec.signal,
-          timeoutMs: 15_000,
-        })
-      );
-      const parseStep = rec.step({ parent: fileStep, stage: 2, kind: 'parse', label: `Parse ${depFile}` });
-      try {
-        const manifest = parseManifest(depFile, content ?? '');
-        rec.end(parseStep, 'ok', { detail: `${manifest.packages.length} packages` });
-        const inventory = await auditPackages(rec, parseStep, manifest, { parse: 2, resolve: 3, query: 4, check: 5 }, `${depFile} on ${repo.default_branch}`);
-        rec.end(root, 'ok');
-        rec.setMeta({ subtitle: `GitHub · ${depFile} · ${manifest.packages.length} packages` });
-        return { ...rec.finish(), inventory };
-      } catch (err) {
-        if (!(err instanceof ManifestError)) throw err;
-        rec.end(parseStep, 'error', { detail: err.message });
+      const request = viaApi
+        ? fetchText(`https://api.github.com/repos/${repo.full_name}/contents/${depFile}?ref=${encodeURIComponent(repo.default_branch)}`, {
+            headers: { ...headers, Accept: 'application/vnd.github.raw+json' },
+            signal: rec.signal,
+            timeoutMs: 15_000,
+          }).catch(explain)
+        : fetchText(`https://raw.githubusercontent.com/${repo.full_name}/${encodeURIComponent(repo.default_branch)}/${depFile}`, { signal: rec.signal, timeoutMs: 15_000 });
+      const content = await rec
+        .track(
+          fileStep,
+          request.then((text) => text ?? Promise.reject(new FileNotFound(`GitHub did not find ${depFile} on ${repo.default_branch}.`)))
+        )
+        .catch((err: unknown) => (err instanceof FileNotFound ? null : Promise.reject(err)));
+      if (content !== null) {
+        const parseStep = rec.step({ parent: fileStep, stage: 2, kind: 'parse', label: `Parse ${depFile}` });
+        try {
+          const manifest = parseManifest(depFile, content);
+          rec.end(parseStep, 'ok', { detail: `${manifest.packages.length} packages` });
+          const inventory = await auditPackages(rec, parseStep, manifest, { parse: 2, resolve: 3, query: 4, check: 5 }, `${depFile} on ${repo.default_branch}`);
+          rec.end(root, 'ok');
+          rec.setMeta({ subtitle: `GitHub · ${depFile} · ${manifest.packages.length} packages` });
+          return { ...rec.finish(), inventory };
+        } catch (err) {
+          if (!(err instanceof ManifestError)) throw err;
+          rec.end(parseStep, 'error', { detail: err.message });
+        }
       }
     }
     rec.end(root, 'ok');
@@ -261,10 +274,15 @@ export async function scanGitHubRepository(input: GitHubScanInput): Promise<Scan
   }
 }
 
-function explainGitHub(err: unknown): never {
+/** A dependency file the listing named but GitHub did not serve (HTTP 404). */
+class FileNotFound extends Error {}
+
+function explainGitHub(err: unknown, withToken: boolean): never {
   if (err instanceof HttpError && (err.status === 403 || err.status === 429)) {
     throw new Error(
-      'GitHub refused the request: its limit for unauthenticated use is 60 requests an hour per address. Try again later, or set GITHUB_TOKEN on a self-hosted server.'
+      withToken
+        ? "GitHub refused the request made with GITHUB_TOKEN: the token may have used up its hourly limit, or it may not be allowed to read this repository. Try again later, or check the token's access."
+        : 'GitHub refused the request: its limit for unauthenticated use is 60 requests an hour per address. Try again later, or set GITHUB_TOKEN on a self-hosted server.'
     );
   }
   throw err;

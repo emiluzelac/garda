@@ -51,7 +51,11 @@ async function main(): Promise<void> {
     }
   });
 
+  // Running scans are aborted and saved before the process exits, within five seconds at most.
+  let stopping = false;
   const stop = () => {
+    if (stopping) return;
+    stopping = true;
     garda.close().finally(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
   };

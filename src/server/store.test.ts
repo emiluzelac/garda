@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isScanId, sha256, Store } from './store.ts';
+import { isScanId, LimitError, sha256, Store } from './store.ts';
 import type { ScanRecord } from '../core/types.ts';
 
 /** A fresh, initialized store in its own temporary directory, removed when the test ends. */
@@ -121,6 +121,28 @@ test('concurrent saves are serialized and none is lost', async (t) => {
   const list = await store.listScans();
   assert.equal(list.length, 20);
   assert.deepEqual(list.map((s) => s.id).sort(), [...ids].sort());
+});
+
+test('past the limit the oldest scans are removed, but never the one just saved', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'garda-store-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new Store(dir, 3);
+  await store.init();
+  for (let i = 1; i <= 4; i++) await store.saveScan(scan(`dep-keep000${i}`, `2026-01-0${i}T00:00:00.000Z`));
+  assert.deepEqual(
+    (await store.listScans()).map((s) => s.id),
+    ['dep-keep0004', 'dep-keep0003', 'dep-keep0002']
+  );
+  assert.equal(await store.getScan('dep-keep0001'), null);
+
+  // An imported scan older than all the others stays; the oldest of the others goes instead.
+  await store.saveScan(scan('dep-import01', '2025-06-01T00:00:00.000Z'));
+  assert.deepEqual(
+    (await store.listScans()).map((s) => s.id),
+    ['dep-keep0004', 'dep-keep0003', 'dep-import01']
+  );
+  assert.ok(await store.getScan('dep-import01'));
+  assert.equal(await store.getScan('dep-keep0002'), null);
 });
 
 test('a missing index is rebuilt from the scan files, skipping unreadable ones', async (t) => {
@@ -247,7 +269,10 @@ test('labels are capped, newest tokens come first, and there are at most 50', as
   assert.equal(listed.length, 50);
   assert.equal(listed[0].label, 'machine 49');
   assert.equal(listed[49].id, first.summary.id);
-  await assert.rejects(store.createAgentToken('one too many', 'linux'), /50 agent tokens already/);
+  await assert.rejects(
+    store.createAgentToken('one too many', 'linux'),
+    (err: unknown) => err instanceof LimitError && err.status === 409 && err.message === 'There are 50 agent tokens already. Revoke one first.'
+  );
   await store.revokeAgentToken(first.summary.id);
   await store.createAgentToken('room again', 'linux');
   assert.equal((await store.listAgentTokens()).length, 50);

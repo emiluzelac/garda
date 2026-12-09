@@ -49,6 +49,19 @@ test('package-lock.json v2/v3: reads the packages map, skips the root, links, wo
   assert.deepEqual(summary(parsed.packages), ['npm:lodash@4.17.21', 'npm:@acme/widgets@2.1.0', 'npm:left-pad@1.3.0']);
 });
 
+test('package-lock.json v2/v3: an alias is looked up under the real package name', () => {
+  const lock = JSON.stringify({
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'demo-app', version: '1.0.0', dependencies: { 'my-alias': 'npm:real-pkg@^1.2.0' } },
+      'node_modules/my-alias': { name: 'real-pkg', version: '1.2.3', resolved: 'https://registry.npmjs.org/real-pkg/-/real-pkg-1.2.3.tgz' },
+      'node_modules/@acme/alias': { name: '@acme/real-scoped', version: '2.0.0' },
+      'node_modules/plain': { version: '3.0.0' },
+    },
+  });
+  assert.deepEqual(summary(parseManifest('package-lock.json', lock).packages), ['npm:real-pkg@1.2.3', 'npm:@acme/real-scoped@2.0.0', 'npm:plain@3.0.0']);
+});
+
 test('package-lock.json v1: walks nested dependencies and skips non-version specs', () => {
   const lock = JSON.stringify({
     lockfileVersion: 1,
@@ -97,6 +110,11 @@ test('package.json: exact, range and unreadable specs from every dependency sect
     'npm:tsx~~4.21.0',
     'npm:made-up-optional~>=1.0.0 <2.0.0',
   ]);
+});
+
+test('package.json: an npm: alias is checked as the package it installs', () => {
+  const manifest = JSON.stringify({ dependencies: { 'my-alias': 'npm:real-pkg@^1.2.0', 'scoped-alias': 'npm:@acme/real@2.0.1', bare: 'npm:other' } });
+  assert.deepEqual(summary(parseManifest('package.json', manifest).packages), ['npm:real-pkg~^1.2.0', 'npm:@acme/real@2.0.1', 'npm:other?']);
 });
 
 test('yarn.lock v1: names from descriptors, scoped packages, one entry per block', () => {
@@ -155,6 +173,32 @@ __metadata:
   linkType: soft
 `;
   assert.deepEqual(summary(parseManifest('yarn.lock', lock).packages), ['npm:lodash@4.17.21']);
+});
+
+test('yarn.lock v1 and v2+: an alias is looked up under the real package name', () => {
+  const v1 = `# yarn lockfile v1
+
+"my-alias@npm:real-pkg@^1.2.0":
+  version "1.2.3"
+  resolved "https://registry.yarnpkg.com/real-pkg/-/real-pkg-1.2.3.tgz#abc"
+
+"other-alias@npm:@acme/real-scoped@^2.0.0":
+  version "2.0.0"
+  resolved "https://registry.yarnpkg.com/@acme/real-scoped/-/real-scoped-2.0.0.tgz#def"
+`;
+  assert.deepEqual(summary(parseManifest('yarn.lock', v1).packages), ['npm:real-pkg@1.2.3', 'npm:@acme/real-scoped@2.0.0']);
+  const berry = `__metadata:
+  version: 8
+
+"my-alias@npm:real-pkg@^1.2.0":
+  version: 1.2.3
+  resolution: "real-pkg@npm:1.2.3"
+
+"lodash@npm:^4.17.21":
+  version: 4.17.21
+  resolution: "lodash@npm:4.17.21"
+`;
+  assert.deepEqual(summary(parseManifest('yarn.lock', berry).packages), ['npm:real-pkg@1.2.3', 'npm:lodash@4.17.21']);
 });
 
 test('pnpm-lock.yaml v9: packages and snapshots, peer suffixes stripped, importers ignored', () => {
@@ -296,6 +340,65 @@ content-hash = "abc"
   assert.deepEqual(summary(parsed.packages), ['PyPI:requests@2.31.0', 'PyPI:certifi@2024.2.2']);
 });
 
+test('poetry.lock: skips git, directory, file and url sources, keeps other package indexes', () => {
+  const lock = `[[package]]
+name = "requests"
+version = "2.31.0"
+files = [
+    {file = "requests-2.31.0.tar.gz", hash = "sha256:abc"},
+]
+
+[package.dependencies]
+certifi = ">=2017.4.17"
+
+[[package]]
+name = "made-up-git"
+version = "0.1.0"
+files = []
+develop = false
+
+[package.source]
+type = "git"
+url = "https://example.com/acme/made-up-git.git"
+reference = "HEAD"
+resolved_reference = "abc123"
+
+[[package]]
+name = "made-up-local"
+version = "0.2.0"
+files = []
+develop = true
+
+[package.dependencies]
+requests = "*"
+
+[package.source]
+type = "directory"
+url = "../made-up-local"
+
+[[package]]
+name = "made-up-wheel"
+version = "1.0.0"
+
+[package.source]
+type = "file"
+url = "dist/made_up_wheel-1.0.0-py3-none-any.whl"
+
+[[package]]
+name = "made-up-private"
+version = "3.0.0"
+
+[package.source]
+type = "legacy"
+url = "https://pypi.example.com/simple"
+reference = "private"
+
+[metadata]
+lock-version = "2.0"
+`;
+  assert.deepEqual(summary(parseManifest('poetry.lock', lock).packages), ['PyPI:requests@2.31.0', 'PyPI:made-up-private@3.0.0']);
+});
+
 test('uv.lock: skips editable and virtual project entries', () => {
   const lock = `version = 1
 
@@ -315,6 +418,42 @@ version = "0.1.0"
 source = { virtual = "." }
 `;
   assert.deepEqual(summary(parseManifest('uv.lock', lock).packages), ['PyPI:httpx@0.27.0']);
+});
+
+test('uv.lock: skips git, path, directory and url sources, keeps every registry', () => {
+  const lock = `version = 1
+
+[[package]]
+name = "made-up-git"
+version = "0.1.0"
+source = { git = "https://example.com/acme/made-up-git?rev=main#abc123" }
+
+[[package]]
+name = "made-up-wheel"
+version = "1.0.0"
+source = { path = "dist/made_up_wheel-1.0.0-py3-none-any.whl" }
+
+[[package]]
+name = "made-up-dir"
+version = "0.2.0"
+source = { directory = "../made-up-dir" }
+
+[[package]]
+name = "made-up-url"
+version = "2.0.0"
+source = { url = "https://example.com/made_up_url-2.0.0.tar.gz" }
+
+[[package]]
+name = "made-up-private"
+version = "3.0.0"
+source = { registry = "https://pypi.example.com/simple" }
+
+[[package]]
+name = "anyio"
+version = "4.3.0"
+source = { registry = "https://pypi.org/simple" }
+`;
+  assert.deepEqual(summary(parseManifest('uv.lock', lock).packages), ['PyPI:made-up-private@3.0.0', 'PyPI:anyio@4.3.0']);
 });
 
 test('go.mod: single and block requires, comments stripped, replace/exclude ignored', () => {
@@ -398,6 +537,32 @@ libc = "0.2"
   ]);
   const shared = parsed.packages.find((p) => p.name === 'shared');
   assert.ok(shared?.spec.kind === 'unknown' && shared.spec.reason === 'version set by the workspace');
+});
+
+test('Cargo.toml: a [dependencies.<alias>] table with package = "real" is looked up under the real name', () => {
+  const manifest = `[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies.my-alias]
+version = "1.2"
+package = "made-up-real"
+features = ["std"]
+
+[dependencies.renamed-first]
+package = "made-up-other"
+version = "=0.4.1"
+
+[dependencies.from-git]
+git = "https://example.com/acme/from-git"
+package = "made-up-git"
+
+[dependencies.local]
+path = "../local"
+
+[build-dependencies.cc]
+version = "1.0"`;
+  assert.deepEqual(summary(parseManifest('Cargo.toml', manifest).packages), ['crates.io:made-up-real~^1.2', 'crates.io:made-up-other@0.4.1', 'crates.io:cc~^1.0']);
 });
 
 test('Gemfile.lock: GEM specs only, platform suffixes removed, nested requirements skipped', () => {

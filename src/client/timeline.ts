@@ -179,6 +179,21 @@ export function snapshotAt(scan: ScanRecord, playheadMs: number): Snapshot {
   return { playheadMs, lanes, running, done, work, findings, checks, severity, activity: activityAt(scan, playheadMs, 40) };
 }
 
+/** The findings the playhead has reached. */
+export function findingsAt(findings: Finding[], playheadMs: number): Finding[] {
+  return findings.filter((f) => f.atMs <= playheadMs);
+}
+
+/**
+ * A step's status at the playhead: in flight until its end, then how it ended. A step that a later
+ * finding marked reads as OK until the playhead reaches that finding.
+ */
+export function stepStatusAt(step: Step, findings: Finding[], playheadMs: number): Step['status'] {
+  if (step.endMs === null || step.endMs > playheadMs) return 'running';
+  if (step.status === 'finding' && !findings.some((f) => f.stepId === step.id && f.atMs <= playheadMs)) return 'ok';
+  return step.status;
+}
+
 /** The newest things that happened up to the playhead: requests starting and ending, findings. */
 export function activityAt(scan: ScanRecord, playheadMs: number, limit: number): ActivityItem[] {
   const items: ActivityItem[] = [];

@@ -7,6 +7,8 @@ const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 export const SESSION_COOKIE = 'garda_session';
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const MIN_PASSCODE = 10;
+/** Longer passcodes are cut to this length at sign-in. */
+export const MAX_PASSCODE = 200;
 
 export async function hashPasscode(passcode: string): Promise<string> {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -33,6 +35,16 @@ export function safeEqual(a: string, b: string): boolean {
   const ha = crypto.createHash('sha256').update(a).digest();
   const hb = crypto.createHash('sha256').update(b).digest();
   return crypto.timingSafeEqual(ha, hb) && a.length === b.length;
+}
+
+/**
+ * The session generation for a passcode set with GARDA_PASSCODE: the same passcode always gives
+ * the same number, so sessions survive a restart, and a new passcode signs everyone out. It is
+ * keyed with the session key because the cookie shows it, and a plain hash of the passcode could
+ * be guessed offline.
+ */
+export function envPasscodeGeneration(key: Buffer, passcode: string): number {
+  return crypto.createHmac('sha256', key).update(`GARDA_PASSCODE:${passcode}`).digest().readUIntBE(0, 6);
 }
 
 export function issueSession(key: Buffer, generation: number, now = Date.now()): string {
