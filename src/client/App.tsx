@@ -1,5 +1,6 @@
 import {
   AddCircleLinear,
+  BookMinimalisticLinear,
   ChevronUpDownLinear,
   DownloadMinimalisticLinear,
   LogoutLinear,
@@ -596,6 +597,9 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
           <span className="g-clock">
             <time dateTime={clock.toISOString()}>{clock.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time>
           </span>
+          <a className="g-icon-b" href="/docs" aria-label="Docs" title="Docs">
+            <BookMinimalisticLinear size={20} aria-hidden="true" />
+          </a>
           {onSignOut && (
             <button type="button" className="g-icon-b" aria-label="Sign out" title="Sign out" onClick={onSignOut}>
               <LogoutLinear size={20} aria-hidden="true" />

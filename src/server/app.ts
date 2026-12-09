@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -474,11 +475,22 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
     app.use(
       express.static(clientDir, {
         index: false,
+        // A folder such as /docs/scans/domain is a docs page, served below at that address, not at /docs/scans/domain/.
+        redirect: false,
         setHeaders(res, file) {
           res.setHeader('Cache-Control', file.includes(`${path.sep}assets${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache');
         },
       })
     );
+    // The docs are built pages: /docs/scans/domain is docs/scans/domain/index.html. They need no
+    // sign-in, like the app's own files.
+    const docsDir = path.join(clientDir, 'docs');
+    app.get(/^\/docs(\/[a-z0-9/-]*)?$/, (req, res, next) => {
+      const file = path.join(clientDir, req.path.replace(/\/+$/, ''), 'index.html');
+      if (!file.startsWith(docsDir) || !existsSync(file)) return next();
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(file);
+    });
     // Only scan addresses get the app. Anything else, such as a file that is not there (an old
     // build's script, after an upgrade), is a 404, so the browser reports a missing file rather
     // than a wrong content type. Addresses can end in what looks like an extension (/dns/example.com).

@@ -1,0 +1,107 @@
+/*
+ * Garda's design tokens and fonts, shared by the app and the docs. Dark only. Every color is a
+ * token here; components mix them with color-mix(), never a new literal. Fonts are self-hosted
+ * (public/fonts, SIL OFL 1.1; see public/fonts/README.md).
+ */
+@font-face {
+  font-family: 'Manrope';
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/manrope-latin-500-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Manrope';
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/manrope-latin-600-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Martian Mono';
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/martian-mono-latin-400-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Martian Mono';
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/martian-mono-latin-600-normal.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: dark;
+
+  /* surfaces */
+  --g-bg: #07060c;
+  --g-panel: #0f0d18;
+  --g-panel-2: #151222;
+  --g-plate-top: #1b1630;
+  --g-plate-bottom: #100d1c;
+  --g-line: #262138;
+  --g-line-2: #3b3456;
+
+  /* ink */
+  --g-ink: #eeecf7;
+  --g-ink-2: #a4a0bd;
+  --g-ink-3: #6e6a85;
+
+  /* states: always shipped with an icon and a word */
+  --g-ok: #32ac6c;
+  --g-watch: #b57700;
+  --g-problem: #c8243d;
+  --g-nodata: #77738f;
+  --g-ok-ink: #7fe0a6;
+  --g-watch-ink: #f0b546;
+  --g-problem-ink: #ff7184;
+
+  /* identity: the lavender accent, and the mark's gradient from it to Observe's pink */
+  --g-accent: #b4a6ff;
+  --g-accent-hi: #c9bfff;
+  --g-brand-a: var(--g-accent);
+  --g-brand-b: #ff6fd8;
+  --g-glow-1: #7463dd;
+  --g-glow-2: #ca5daf;
+
+  /* severity */
+  --g-sev-critical: #ff7184;
+  --g-sev-high: #ff9f7a;
+  --g-sev-medium: #f0b546;
+  --g-sev-low: #6cc6ff;
+
+  /* type: Observe's eight sizes, nothing in between */
+  --g-fs-2xs: 12px;
+  --g-fs-xs: 13px;
+  --g-fs-sm: 15px;
+  --g-fs-md: 18px;
+  --g-fs-lg: 22px;
+  --g-fs-xl: 28px;
+  --g-fs-2xl: 40px;
+  --g-lh-tight: 1.1;
+  --g-lh-snug: 1.25;
+  --g-lh-body: 1.45;
+
+  /* space: a 4 px grid, with 2 and 6 for hairline adjustments */
+  --g-sp-0: 2px;
+  --g-sp-1: 4px;
+  --g-sp-1h: 6px;
+  --g-sp-2: 8px;
+  --g-sp-3: 12px;
+  --g-sp-4: 16px;
+  --g-sp-5: 20px;
+  --g-sp-6: 24px;
+  --g-sp-8: 32px;
+
+  /* controls: three heights, radius that steps down with them */
+  --g-ctl-sm: 32px;
+  --g-ctl: 40px;
+  --g-ctl-lg: 48px;
+  --g-r-sm: 3px;
+  --g-r: 4px;
+
+  --g-font-ui: 'Manrope', ui-sans-serif, system-ui, sans-serif;
+  --g-font-num: 'Martian Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
