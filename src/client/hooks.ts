@@ -82,7 +82,8 @@ export function usePlayback(scan: ScanRecord | null, reducedMotion: boolean): Pl
   useEffect(() => {
     const s = scanRef.current;
     if (!s) return;
-    setSpeed(defaultSpeed(Math.max(1, s.durationMs)));
+    // A running scan is shown in real time; a pause and Play carry on at that speed, behind the live edge.
+    setSpeed(s.status === 'running' ? 1 : defaultSpeed(Math.max(1, s.durationMs)));
     if (s.status === 'running') {
       anchor.current = performance.now() - s.durationMs;
       setPlayhead(s.durationMs);
@@ -127,6 +128,11 @@ export function usePlayback(scan: ScanRecord | null, reducedMotion: boolean): Pl
         if (next >= s.durationMs) {
           setPlayhead(s.durationMs);
           setPlaying(false);
+          // A replay that catches up with a scan still running carries on with it, live.
+          if (s.status === 'running') {
+            anchor.current = Math.min(anchor.current, now - s.durationMs);
+            setFollowing(true);
+          }
           return;
         }
         setPlayhead(next);
@@ -138,17 +144,36 @@ export function usePlayback(scan: ScanRecord | null, reducedMotion: boolean): Pl
     return () => cancelAnimationFrame(raf);
   }, [playing, following]);
 
+  const follow = useCallback(() => {
+    const s = scanRef.current;
+    if (!s || s.status !== 'running') return;
+    anchor.current = Math.min(anchor.current, performance.now() - s.durationMs);
+    setPlaying(false);
+    setFollowing(true);
+  }, []);
+  /**
+   * Pause and Play. Pausing a followed scan freezes the view where it is while the scan runs on;
+   * Play then carries on from there. At the end, Play rejoins a running scan and replays a finished one.
+   */
   const toggle = useCallback(() => {
     const s = scanRef.current;
     if (!s) return;
-    setFollowing(false);
-    if (playingRef.current) {
+    if (followingRef.current || playingRef.current) {
+      // Following runs on the wall clock, ahead of the scan's last event; pause on what is shown.
+      if (followingRef.current) setPlayhead(Math.min(headRef.current, s.durationMs));
+      setFollowing(false);
       setPlaying(false);
       return;
     }
-    if (headRef.current >= s.durationMs) setPlayhead(0);
+    if (headRef.current >= s.durationMs) {
+      if (s.status === 'running') {
+        follow();
+        return;
+      }
+      setPlayhead(0);
+    }
     setPlaying(true);
-  }, []);
+  }, [follow]);
   const restart = useCallback(() => {
     setFollowing(false);
     setPlayhead(0);
@@ -158,13 +183,6 @@ export function usePlayback(scan: ScanRecord | null, reducedMotion: boolean): Pl
     setFollowing(false);
     setPlaying(false);
     setPlayhead(ms);
-  }, []);
-  const follow = useCallback(() => {
-    const s = scanRef.current;
-    if (!s || s.status !== 'running') return;
-    anchor.current = Math.min(anchor.current, performance.now() - s.durationMs);
-    setPlaying(false);
-    setFollowing(true);
   }, []);
 
   return { playhead, playing, following, speed, setSpeed, toggle, restart, seek, follow };

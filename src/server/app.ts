@@ -9,8 +9,9 @@ import { parseScanRequest, runPortableScan } from '../core/requests.ts';
 import { searchPackages } from '../core/packageSearch.ts';
 import { isAppPath } from '../core/routes.ts';
 import { ScanInputError } from '../core/scanners/dependencies.ts';
-import { type AgentTokenSummary, inventorySize } from '../core/types.ts';
+import { type AgentTokenSummary, inventorySize, summarizeScan } from '../core/types.ts';
 import {
+  addressKey,
   clearedSessionCookie,
   envPasscodeGeneration,
   FailureLimiter,
@@ -91,8 +92,10 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
   await store.init();
   const sessionKey = await store.sessionKey();
   const jobs = new Jobs(store);
+  // Ten failures per address (an IPv6 address counts with its /64). The shared count is only a
+  // backstop against guessing spread over many addresses: locking everyone out takes 100 of them.
   const loginLimiter = new FailureLimiter(10, 15 * 60_000);
-  const globalLimiter = new FailureLimiter(100, 15 * 60_000);
+  const globalLimiter = new FailureLimiter(1000, 15 * 60_000);
 
   const workspace = await store.getWorkspace();
   let setupCode: string | null = !config.envPasscode && !workspace.passcodeHash ? makeSetupCode() : null;
@@ -166,7 +169,7 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
     sameOrigin,
     smallJson,
     asyncRoute(async (req, res) => {
-      const ip = req.ip ?? 'unknown';
+      const ip = addressKey(req.ip ?? 'unknown');
       const wait = Math.max(loginLimiter.retryAfter(ip), globalLimiter.retryAfter('all'));
       if (wait > 0) {
         res.setHeader('Retry-After', String(Math.ceil(wait / 1000)));
@@ -203,7 +206,7 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
     sameOrigin,
     smallJson,
     asyncRoute(async (req, res) => {
-      const ip = req.ip ?? 'unknown';
+      const ip = addressKey(req.ip ?? 'unknown');
       const wait = Math.max(loginLimiter.retryAfter(ip), globalLimiter.retryAfter('all'));
       if (wait > 0) {
         res.setHeader('Retry-After', String(Math.ceil(wait / 1000)));
@@ -264,7 +267,15 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
     '/api/scans',
     authed,
     asyncRoute(async (_req, res) => {
-      res.json({ scans: await store.listScans(), running: jobs.running().map((r) => r.id) });
+      // A scan that has just finished is listed while its record is written, not only after.
+      const stored = await store.listScans();
+      const listed = new Set(stored.map((s) => s.id));
+      const writing = jobs
+        .savingNow()
+        .filter((r) => !listed.has(r.id))
+        .map(summarizeScan);
+      const scans = writing.length ? [...writing, ...stored].sort((x, y) => y.startedAt.localeCompare(x.startedAt)) : stored;
+      res.json({ scans, running: jobs.running().map((r) => r.id) });
     })
   );
 
@@ -452,6 +463,11 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
       const agent = await store.authenticateAgent(bearer(req));
       if (!agent) {
         res.status(401).json({ error: 'Unknown or revoked agent token.' });
+        return;
+      }
+      if (jobs.isClosing()) {
+        // The scan has been saved with what reached the server; 410 tells the agent to stop, not retry.
+        res.status(410).json({ error: 'Garda is shutting down. The scan was saved with what reached it.' });
         return;
       }
       const events = Array.isArray(req.body?.events) ? (req.body.events as unknown[]) : [];

@@ -398,8 +398,10 @@ killed), the server waits 10 minutes from the last batch it received, or from th
 none arrived, then saves what arrived as failed: "The agent stopped reporting."
 
 When the Garda server shuts down, it saves every open machine scan the same way, as failed with
-"The server is shutting down." and what arrived. The agent's next upload then fails: it finishes
-the scan on the machine, prints "Upload failed: …" and exits with 1.
+"The server is shutting down." and what arrived. An upload that reaches the server while it stops
+is refused (HTTP 410, "Garda is shutting down. The scan was saved with what reached it."), and the agent stops as it does
+when the scan is stopped in Garda. An upload after the server has gone fails instead: the agent
+finishes the scan on the machine, prints "Upload failed: …" and exits with 1.
 
 **Revoking a token.** Under **New scan → Machine**, the list of machines shows each token's name,
 system, first ten characters, and when and on which host it last opened a scan ("seen 5 min ago

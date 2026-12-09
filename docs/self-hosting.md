@@ -331,7 +331,8 @@ second), and is gone within five seconds:
   is shutting down." and the steps and findings it made so far. Machine scans still open are saved
   the same way, with what their agents had sent. It waits up to four seconds for those saves;
 - a request that arrives meanwhile on an open connection to start a scan, from the app or from a
-  machine agent, gets HTTP 503 and "Garda is shutting down. Try again in a moment."
+  machine agent, gets HTTP 503 and "Garda is shutting down. Try again in a moment."; a machine
+  agent's upload gets HTTP 410 and "Garda is shutting down. The scan was saved with what reached it.", and the agent stops.
 
 An agent still running when the server stops cannot send the rest of its scan. It finishes on the
 machine and then prints "Upload failed: …". Run it again once the server is back.

@@ -128,7 +128,7 @@ export function isPrivateOrReservedIp(rawIp: string): boolean {
 export function normalizeAndValidateTargetUrl(rawInput: string): URL {
   const trimmed = rawInput.trim();
   if (!trimmed) throw new TargetRejectedError('Enter a URL to scan.');
-  if (trimmed.length > 2048) throw new TargetRejectedError('That URL is too long.');
+  if (trimmed.length > 2048) throw new TargetRejectedError('The URL is too long.');
   const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `https://${trimmed}`;
   let parsed: URL;
   try {

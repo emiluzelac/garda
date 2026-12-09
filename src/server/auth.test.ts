@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
+  addressKey,
   clearedSessionCookie,
   envPasscodeGeneration,
   FailureLimiter,
@@ -142,6 +143,20 @@ test('setup codes are three groups of four unambiguous characters', () => {
     seen.add(code);
   }
   assert.equal(seen.size, 50);
+});
+
+test('addressKey counts an IPv4 address alone and an IPv6 address with its /64 network', () => {
+  assert.equal(addressKey('203.0.113.7'), '203.0.113.7');
+  assert.equal(addressKey('::ffff:203.0.113.7'), '203.0.113.7', 'an IPv4-mapped address is the IPv4 address');
+  assert.equal(addressKey('2001:db8:1:2:aaaa:bbbb:cccc:dddd'), '2001:db8:1:2::/64');
+  assert.equal(addressKey('2001:0DB8:0001:0002::1'), '2001:db8:1:2::/64', 'written another way, the same network');
+  assert.equal(addressKey('2001:db8:1:2::9'), addressKey('2001:db8:1:2:ffff::'), 'two hosts in one /64 share a count');
+  assert.notEqual(addressKey('2001:db8:1:2::1'), addressKey('2001:db8:1:3::1'), 'neighboring /64s do not');
+  assert.equal(addressKey('2001:db8::1'), '2001:db8:0:0::/64');
+  assert.equal(addressKey('::1'), '0:0:0:0::/64');
+  assert.equal(addressKey('fe80::1%eth0'), 'fe80:0:0:0::/64');
+  assert.equal(addressKey('64:ff9b::192.0.2.1'), '64:ff9b:0:0::/64');
+  assert.equal(addressKey('unknown'), 'unknown');
 });
 
 test('FailureLimiter blocks a key after max failures inside the window', () => {

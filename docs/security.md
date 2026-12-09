@@ -161,14 +161,16 @@ it. A session ends when it expires, when a passcode is set through the setup ste
 ### Failed sign-ins
 
 Garda counts failed sign-ins over the last 15 minutes. After 10 from one address, that address
-waits; after 100 from all addresses together, everyone waits. The wait lasts until the oldest of
-those failures is 15 minutes old. Meanwhile the server answers with HTTP 429, a `Retry-After`
-header and "Too many attempts. Try again in 15 minutes.", with the minutes left in place of 15.
-Failed attempts at the setup step count too. A successful sign-in or setup clears its address's
-count and does not count toward the 100.
+waits. An IPv6 address counts together with the rest of its `/64` network, because one machine
+is usually given a whole `/64` and could otherwise try again from billions of addresses. After
+1,000 from all addresses together, everyone waits: a backstop against guessing spread over many
+addresses. The wait lasts until the oldest of those failures is 15 minutes old. Meanwhile the
+server answers with HTTP 429, a `Retry-After` header and "Too many attempts. Try again in 15
+minutes.", with the minutes left in place of 15. Failed attempts at the setup step count too. A
+successful sign-in or setup clears its address's count and does not count toward the 1,000.
 
-The shared limit means that someone who can reach the sign-in page can keep everyone from signing
-in, by failing 100 times every 15 minutes. Browsers already signed in keep working. Behind a
+Keeping everyone from signing in takes failures from at least 100 addresses, or IPv6 networks,
+every 15 minutes. Browsers already signed in keep working. Behind a
 proxy, the per-address count needs `GARDA_TRUST_PROXY=1`; without it, every client has the
 proxy's address.
 

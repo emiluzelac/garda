@@ -62,7 +62,8 @@ setup form's fields stop at 200 characters.
 works. If nobody knows the passcode, set a new one as [Self-hosting](self-hosting.md) describes.
 
 **"Too many attempts. Try again in 15 minutes."** The number is the minutes left. Garda stops
-accepting sign-ins from an address after 10 failures in 15 minutes, and from everyone after 100.
+accepting sign-ins from an address after 10 failures in 15 minutes, and from everyone after 1,000.
+An IPv6 address shares its count with the rest of its `/64` network.
 Behind a proxy without `GARDA_TRUST_PROXY=1`, every visitor has the proxy's address and shares
 one count. The counts are kept in memory, so restarting the server clears them.
 
@@ -307,6 +308,11 @@ a copy."
 on the scan in Garda. The agent learns it at its next upload, usually within a fraction of a
 second, stops what it was running, and exits with status 0. Garda keeps what the agent had
 sent as a failed scan, with the error "Canceled." Run the agent again for a full scan.
+
+**"Stopped: Garda is shutting down. The scan was saved with what reached it."**, then the time and counts. The server
+stopped while the agent was sending its scan. Garda keeps what arrived as a failed scan, with
+"The server is shutting down." The agent exits with status 0. Run it again once the server is
+back.
 
 **A machine scan failed with "The agent stopped reporting."** The server heard nothing from the
 agent for 10 minutes, from the moment it opened the scan or since its last upload: it was stopped,

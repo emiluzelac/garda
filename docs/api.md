@@ -40,10 +40,11 @@ A command line lands in your shell history. To keep the passcode out of it, writ
   and restarting.
 - A request that changes something (`POST`, `DELETE`) and carries an `Origin` header from another
   site is refused with 403. curl sends no `Origin`, so it is not affected.
-- After 10 failed sign-in or setup attempts from one address in 15 minutes, or 100 from all
-  addresses, Garda answers 429 (`Too many attempts. Try again in 14 minutes.`, with the real
-  number) and a `Retry-After` header in seconds, until the oldest attempt is 15 minutes old. A
-  successful sign-in or setup clears its address's count and does not count toward the 100. Garda
+- After 10 failed sign-in or setup attempts from one address in 15 minutes, or 1,000 from all
+  addresses together, Garda answers 429 (`Too many attempts. Try again in 14 minutes.`, with the
+  real number) and a `Retry-After` header in seconds, until the oldest attempt is 15 minutes old.
+  An IPv6 address counts together with the rest of its `/64` network. A successful sign-in or
+  setup clears its address's count and does not count toward the 1,000. Garda
   reads the address from `X-Forwarded-For` only when `GARDA_TRUST_PROXY=1`. The count is kept in
   memory and resets when the server restarts.
 
@@ -62,19 +63,19 @@ Every error is a JSON object with one sentence in it:
 { "error": "Sign in first." }
 ```
 
-| Status | When                                                                                                                                      |
-| ------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| 400    | The request is not valid: the reason, or `The request body is not valid JSON.`                                                            |
-| 401    | `Sign in first.`, a wrong passcode or setup code, or `Unknown or revoked agent token.`                                                    |
-| 403    | `This request came from another site.`                                                                                                    |
-| 404    | `No such endpoint.`, `No scan with that id.`, or `No open scan with that id for this token.`                                              |
-| 409    | `A passcode is already set. Sign in instead.`, or `There are 50 agent tokens already. Revoke one first.`                                  |
-| 410    | `This scan was stopped in Garda.`: an agent's upload to a machine scan someone stopped                                                    |
-| 413    | `That upload is too large.`                                                                                                               |
-| 429    | Too many sign-in attempts, `4 scans are already running. Wait for one to finish.`, or `This agent token already has three scans running.` |
-| 500    | `Something went wrong on the server.` The server's log has the details.                                                                   |
-| 502    | A package registry did not answer the name search                                                                                         |
-| 503    | `Garda is shutting down. Try again in a moment.`: a scan started, or a machine scan opened, while the server stops                        |
+| Status | When                                                                                                                                                                                                      |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | The request is not valid: the reason, or `The request body is not valid JSON.`                                                                                                                            |
+| 401    | `Sign in first.`, a wrong passcode or setup code, or `Unknown or revoked agent token.`                                                                                                                    |
+| 403    | `This request came from another site.`                                                                                                                                                                    |
+| 404    | `No such endpoint.`, `No scan with that id.`, or `No open scan with that id for this token.`                                                                                                              |
+| 409    | `A passcode is already set. Sign in instead.`, or `There are 50 agent tokens already. Revoke one first.`                                                                                                  |
+| 410    | `This scan was stopped in Garda.`: an agent's upload to a machine scan someone stopped; `Garda is shutting down. The scan was saved with what reached it.`: an agent's upload while the server shuts down |
+| 413    | `That upload is too large.`                                                                                                                                                                               |
+| 429    | Too many sign-in attempts, `4 scans are already running. Wait for one to finish.`, or `This agent token already has three scans running.`                                                                 |
+| 500    | `Something went wrong on the server.` The server's log has the details.                                                                                                                                   |
+| 502    | A package registry did not answer the name search                                                                                                                                                         |
+| 503    | `Garda is shutting down. Try again in a moment.`: a scan started, or a machine scan opened, while the server stops                                                                                        |
 
 ## Routes
 
@@ -163,7 +164,8 @@ as it ends, and is in `scans` once its record is written.
 
 Each entry holds the scan record's `id`, `title`, `sourceType`, `sourceTarget`, `ranOn`,
 `startedAt`, `durationMs` and `status`, described on [Scan files](scan-files.md), with
-`findingCounts` by severity and `checkCounts` by status in place of the lists.
+`findingCounts` by severity and `checkCounts` by status in place of the lists. A scan that has
+just ended is listed while its record is being written, as well as after.
 
 **`GET /api/scans/<id>`** answers `{"scan": <scan record>}`, the same record a download holds. For
 a running scan, machine scans included, it is the record so far, with `status` `running`. A scan
@@ -354,7 +356,8 @@ The `end` event saves the scan, as type `agent`, run by `agent`, under the id th
 anything after it in the batch is ignored. A scan id that is not open for this token answers 404.
 A scan that gets no upload for 10 minutes, counted from its opening or its last upload, is saved
 as failed, with the error `The agent stopped reporting.` When the server shuts down, it saves
-every open machine scan as failed, with the error `The server is shutting down.`
+every open machine scan as failed, with the error `The server is shutting down.`, and answers an
+upload that arrives meanwhile with 410 and `Garda is shutting down. The scan was saved with what reached it.`
 
 When someone stops a machine scan in the app, the server saves it at once and answers the
 agent's next upload with 410 and `This scan was stopped in Garda.` It gives that answer for 10

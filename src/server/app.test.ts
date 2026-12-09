@@ -163,6 +163,57 @@ test('while shutting down, new scans are refused with 503', async (t) => {
   assert.deepEqual(await post(base, '/api/agent/scans', { hostname: 'build-01' }, { Authorization: `Bearer ${token}` }), refused);
 });
 
+test("an agent's upload while the server shuts down is told so, and stops", async (t) => {
+  const { garda, base } = await start(config(await tempDir(t)));
+  t.after(() => garda.close());
+  const { token } = await garda.store.createAgentToken('build', 'linux');
+  const auth = { Authorization: `Bearer ${token}` };
+  const scanId = String((await post(base, '/api/agent/scans', { hostname: 'build-01' }, auth)).body.scanId);
+  assert.equal((await post(base, `/api/agent/scans/${scanId}/events`, { events: agentEvents() }, auth)).status, 200);
+  await garda.jobs.close(0);
+  assert.deepEqual(await post(base, `/api/agent/scans/${scanId}/events`, { events: [] }, auth), {
+    status: 410,
+    body: { error: 'Garda is shutting down. The scan was saved with what reached it.' },
+  });
+});
+
+test('a scan that has just finished stays in the list while its record is written', async (t) => {
+  const { garda, base } = await start(config(await tempDir(t)));
+  t.after(() => garda.close());
+  const cookie = await signIn(base);
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const save = garda.store.saveScan.bind(garda.store);
+  garda.store.saveScan = async (scan) => {
+    await gate;
+    return save(scan);
+  };
+  const id = newScanId('dns');
+  await garda.jobs.start(id, async ({ onEvent, signal }) => {
+    const rec = new ScanRecorder({ id, sourceType: 'dns', sourceTarget: 'example.test', ranOn: 'server', stages: [stage(0, 'Scope', '')], title: 'example.test', onEvent, signal });
+    rec.end(rec.step({ parent: null, stage: 0, kind: 'scope', label: 'example.test' }), 'ok');
+    return rec.finish();
+  });
+  for (let i = 0; i < 50 && !garda.jobs.savingNow().length; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(garda.jobs.savingNow().length, 1, 'the record is being written');
+  const listed = async () => (await (await fetch(`${base}/api/scans`, { headers: { cookie } })).json()) as { scans: { id: string; status: string }[]; running: string[] };
+  const during = await listed();
+  assert.deepEqual(during.running, []);
+  assert.deepEqual(
+    during.scans.map((s) => [s.id, s.status]),
+    [[id, 'finished']]
+  );
+  release();
+  for (let i = 0; i < 50 && garda.jobs.savingNow().length; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(
+    (await listed()).scans.map((s) => s.id),
+    [id],
+    'listed once after it is written'
+  );
+});
+
 test('first setup names both passcode limits when a passcode is too short or too long', async (t) => {
   const { garda, base } = await start(config(await tempDir(t), { envPasscode: null }));
   t.after(() => garda.close());

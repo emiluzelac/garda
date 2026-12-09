@@ -285,12 +285,14 @@ export function PlaybackBar({ scan, playback }: { scan: ScanRecord; playback: Pl
   const { playhead, playing, following, speed } = playback;
   const duration = Math.max(1, scan.durationMs);
   const live = scan.status === 'running';
+  // Following a running scan counts as playing: the button pauses it.
+  const moving = playing || following;
   const progress = `${Math.min(100, (playhead / duration) * 100).toFixed(3)}%`;
   return (
     <section className="g-play" aria-label="Replay">
       <div className="g-play-b">
-        <button type="button" className="g-icon-b" aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause' : 'Play'} onClick={playback.toggle}>
-          {playing ? <PauseLinear size={24} aria-hidden="true" /> : <PlayLinear size={24} aria-hidden="true" />}
+        <button type="button" className="g-icon-b" aria-label={moving ? 'Pause' : 'Play'} title={moving ? 'Pause' : 'Play'} onClick={playback.toggle}>
+          {moving ? <PauseLinear size={24} aria-hidden="true" /> : <PlayLinear size={24} aria-hidden="true" />}
         </button>
         <button type="button" className="g-icon-b" aria-label="Replay from the start" title="From the start" onClick={playback.restart}>
           <RestartLinear size={20} aria-hidden="true" />
@@ -316,6 +318,8 @@ export function PlaybackBar({ scan, playback }: { scan: ScanRecord; playback: Pl
           <span>
             {following ? (
               <span className="g-live">● Following the scan as it runs</span>
+            ) : live ? (
+              <>{playing ? speedLabel(speed) : 'Paused'} · the scan is still running</>
             ) : (
               <>
                 {speedLabel(speed)} · the real scan took <span className="g-num">{formatMs(scan.durationMs)}</span>

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import net from 'node:net';
 import { promisify } from 'node:util';
 
 const scrypt = promisify(crypto.scrypt) as (password: string, salt: string, keylen: number, options: crypto.ScryptOptions) => Promise<Buffer>;
@@ -98,6 +99,26 @@ export function makeSetupCode(): string {
   const bytes = crypto.randomBytes(12);
   const chars = [...bytes].map((b) => alphabet[b % alphabet.length]);
   return `${chars.slice(0, 4).join('')}-${chars.slice(4, 8).join('')}-${chars.slice(8, 12).join('')}`;
+}
+
+/**
+ * What failed sign-ins from `ip` are counted under: an IPv4 address as it is, an IPv6 address by
+ * its /64 network. One machine on IPv6 is usually given a whole /64, so counting single addresses
+ * would let it try again from billions of them.
+ */
+export function addressKey(ip: string): string {
+  const bare = ip.split('%')[0].toLowerCase();
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(bare);
+  if (mapped) return mapped[1];
+  if (!net.isIPv6(bare)) return ip;
+  const groups = (part: string) => (part ? part.split(':').flatMap((g) => (g.includes('.') ? ['0', '0'] : [g])) : []);
+  const [head, tail] = bare.includes('::') ? bare.split('::') : [bare, null];
+  const headGroups = groups(head);
+  const full = tail === null ? headGroups : [...headGroups, ...Array(8 - headGroups.length - groups(tail).length).fill('0'), ...groups(tail)];
+  return `${full
+    .slice(0, 4)
+    .map((g) => parseInt(g, 16).toString(16))
+    .join(':')}::/64`;
 }
 
 /** Counts failures per key in a sliding window. */

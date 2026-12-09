@@ -260,13 +260,13 @@ back before what the drawer shows, by scrubbing or replaying from the start, clo
 
 The bar under the trace replays the scan.
 
-| Control                                          | What it does                                                                        |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| **Play** / **Pause**                             | Plays or pauses the replay. At the end, **Play** starts again from the beginning    |
-| **From the start**                               | Replays the scan from its first step                                                |
-| **Real**, **1/4**, **1/10**, **1/40**, **1/100** | The replay speed, as a fraction of real time. Off while a running scan is followed  |
-| The slider                                       | The position in the scan. Drag it to any moment and the replay pauses there         |
-| The clock                                        | The playhead's time since the scan began, to the millisecond, and the scan's length |
+| Control                                          | What it does                                                                                                           |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| **Play** / **Pause**                             | Plays or pauses the replay, or a running scan. At the end of a finished scan, **Play** starts again from the beginning |
+| **From the start**                               | Replays the scan from its first step                                                                                   |
+| **Real**, **1/4**, **1/10**, **1/40**, **1/100** | The replay speed, as a fraction of real time. Off while a running scan is followed                                     |
+| The slider                                       | The position in the scan. Drag it to any moment and the replay pauses there                                            |
+| The clock                                        | The playhead's time since the scan began, to the millisecond, and the scan's length                                    |
 
 Ticks on the slider's track mark when each finding was found, in its severity's color, and
 brighten once the playhead passes them. Above the slider, Garda says the speed and how long the
@@ -279,9 +279,14 @@ scrub back over them.
 
 A running scan is followed in real time, and the bar says "● Following the scan as it runs". The
 speed buttons are off then, and pointing at one says "A running scan is shown in real time. Speeds
-apply to replays." Moving the slider leaves the live edge, and so does **Play**, which replays the
-scan so far from its start; the speed buttons work again. **Back to live** returns to the edge.
-When a followed scan ends, it stays on its last frame, and the speed buttons work for its replays.
+apply to replays."
+
+**Pause** freezes the view where it is while the scan carries on, and the bar says "Paused · the
+scan is still running". **Play** goes on from that moment in real time, as far behind the scan as
+the pause lasted; the speed buttons work again, so a slower speed lets you watch closely. Moving
+the slider also leaves the live edge and pauses. **Back to live** returns to the edge, and so does
+a replay that catches up with the scan. When a followed scan ends, it stays on its last frame, and
+the speed buttons work for its replays.
 
 ## Reduced motion
 

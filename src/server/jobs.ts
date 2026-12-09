@@ -96,6 +96,11 @@ export class Jobs {
     return [...this.jobs.values(), ...this.agents.values()].map((j) => j.record).filter((r): r is ScanRecord => r !== null);
   }
 
+  /** Finished scans whose records are still being written. */
+  savingNow(): ScanRecord[] {
+    return [...this.saving.values()];
+  }
+
   get(id: string): ScanRecord | null {
     return this.jobs.get(id)?.record ?? this.agents.get(id)?.record ?? this.saving.get(id) ?? null;
   }
