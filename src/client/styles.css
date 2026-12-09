@@ -322,6 +322,55 @@
 .g-panel-h > .g-spacer {
   flex: 1;
 }
+/* A header that holds tabs: the selected tab carries the accent bar, on the header's rule. */
+.g-panel-h[data-tabs]::after {
+  display: none;
+}
+.g-tabs {
+  flex: none;
+  align-self: stretch;
+  display: flex;
+  gap: var(--g-sp-4);
+}
+.g-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--g-sp-1h);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--g-ink-3);
+  cursor: pointer;
+}
+.g-tab .g-num {
+  font-size: var(--g-fs-sm);
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.g-tab:hover {
+  color: var(--g-ink-2);
+}
+.g-tab[aria-selected='true'] {
+  color: var(--g-ink);
+}
+.g-tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(-1 * var(--g-sp-2) - 1px);
+  border-bottom: 2px solid var(--g-accent);
+}
+.g-tabpanel {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.g-tabpanel[hidden] {
+  display: none;
+}
 .g-tools {
   display: flex;
   align-items: center;
@@ -808,6 +857,13 @@
 .g-chip:hover {
   color: var(--g-ink);
   border-color: var(--g-line-2);
+}
+/* A check filter's icon in its result's color, as on the badges; the pressed chip keeps one ink. */
+.g-chip[data-state='ok']:not([aria-pressed='true']) .g-icon {
+  color: var(--g-ok-ink);
+}
+.g-chip[data-state='problem']:not([aria-pressed='true']) .g-icon {
+  color: var(--g-problem-ink);
 }
 .g-chip[aria-pressed='true'] {
   background: var(--g-accent);
@@ -1540,7 +1596,8 @@
     overflow: visible;
   }
   .g-rail > .g-panel:first-child,
-  .g-rail > .g-panel:last-child {
+  .g-rail > .g-panel:last-child,
+  .g-tabpanel {
     flex: none;
   }
   .g-kpis {

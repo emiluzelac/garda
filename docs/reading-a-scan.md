@@ -203,10 +203,14 @@ A finding is CONFIRMED when the scan observed it directly, such as a header or a
 version. It is LIKELY when Garda inferred it, for example from a version range in a manifest with
 no lockfile. The drawer shows the badge, and the findings list marks likely findings "likely".
 
-## Activity
+## Activity and checks
 
-The panel numbered 03 lists what the scan did, newest first, up to the playhead: each request,
-lookup and read as it starts and ends, and each finding. Every entry starts with its time.
+The panel numbered 03 has two tabs, **Activity** and **Checks**. Activity is shown first.
+
+### Activity
+
+**Activity** lists what the scan did, newest first, up to the playhead: each request, lookup and
+read as it starts and ends, and each finding. Every entry starts with its time.
 
 | Mark       | Entry                                                                |
 | ---------- | -------------------------------------------------------------------- |
@@ -214,16 +218,29 @@ lookup and read as it starts and ends, and each finding. Every entry starts with
 | Filled dot | A step ended, in its kind's color. "· failed" follows when it failed |
 | Diamond    | A finding, in its severity's color                                   |
 
-Checks and the scope are not listed; they are in the trace. The list holds the newest 60 entries
+Checks and the scope are not listed here. The list holds the newest 60 entries
 on a wide screen and the newest 40 on a smaller one, where it shows 8 at first and **Show N more**
 adds up to 16 at a time. Choosing an entry opens its step in the drawer, or the worst finding on
 that step the playhead has reached. Before the first request, it says "The replay has not reached
 the first request yet."
 
+### Checks
+
+**Checks** lists every check the playhead has reached, passed, failed and not checked, with their
+number beside the tab's name. Each entry has the check's name and result, its category and time,
+and the step it read ("from TXT \_dmarc.example.com"). While the scan plays out, the newest is on
+top; once it ends, failed checks come first, then those not checked, then those that passed, each
+in the order the scan made them.
+
+The chips above the list show one result at a time: **All**, **Failed**, **Not checked** and
+**Passed**, each with its count; on a narrow panel, the three results show their icons only.
+Choosing an entry opens the check in the drawer, or its finding when it has one, and pointing at
+it lights its path in the trace. A filter stays when you switch tabs.
+
 ## The drawer
 
-The drawer shows one finding or one step. It opens from a mark in the trace, a finding card, or an
-activity entry, and the trace lights the path to what it shows.
+The drawer shows one finding or one step. It opens from a mark in the trace, a finding card, an
+activity entry or a check, and the trace lights the path to what it shows.
 
 **A finding** has its severity and a CONFIRMED or LIKELY badge, its title, and these sections,
 each when it has something to say:
@@ -305,17 +322,18 @@ the scan opens.
 
 - Every control is a native button, link, select or slider, and every dialog a native dialog. Tab
   moves through the top bar, the trace's buttons, the legend and the zoom buttons, the playback
-  bar, the findings and the activity list.
-- Finding cards and activity entries are buttons: Enter or Space opens the drawer. Focus on a card
-  lights its finding's path in the trace.
+  bar, the findings, and the Activity or Checks tab with its list.
+- **Activity** and **Checks** are tabs: Tab reaches the selected one, the Left and Right arrow keys
+  switch between them, Home picks Activity and End picks Checks.
+- Finding cards, activity entries and checks are buttons: Enter or Space opens the drawer. Focus on
+  a card or a check lights its path in the trace.
 - When the drawer opens, focus moves to its **Close** button. Escape closes the drawer and any
   dialog. In **New scan**, Escape in the list of matching package names closes the list first.
 - Screen readers read the slider's position as a time, such as "T+1.24 s of 3.50 s".
 - The trace is a picture to a screen reader, labeled with a summary such as "example.com: 42 steps
   in 5 lanes, 18 checks passed, 3 findings so far. The lists beside this picture hold the same
-  information." The keyboard does not move inside it. Every finding is in the findings list, and
-  the newest requests and lookups are in the activity list; checks that passed or were not checked
-  appear only in the trace and in the Checks passed tile.
+  information." The keyboard does not move inside it. Every finding is in the findings list,
+  every check in the Checks list, and the newest requests and lookups in the Activity list.
 - When the findings change order, a screen reader hears it once: "The replay has ended. Findings
   are listed worst first.", or "Findings are listed newest first while the replay runs." when a
   replay starts again.

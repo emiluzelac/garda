@@ -423,6 +423,8 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
   const findings = useMemo(() => snapshot?.findings ?? [], [findingsKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const activityKey = snapshot ? `${scan?.id}:${snapshot.done}:${snapshot.running}:${snapshot.findings.length}:${scan?.steps.length}` : '';
   const activity = useMemo(() => (scan && snapshot ? activityAt(scan, snapshot.playheadMs, panes ? 60 : 40) : []), [activityKey, panes]); // eslint-disable-line react-hooks/exhaustive-deps
+  const checksKey = snapshot ? `${scan?.id}:${snapshot.checks.passed}:${snapshot.checks.failed}:${snapshot.checks.notChecked}:${scan?.checks.length}` : '';
+  const checksReached = useMemo(() => (scan && snapshot ? scan.checks.filter((c) => c.atMs <= snapshot.playheadMs) : []), [checksKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const running = scan?.status === 'running';
   /** The scan is playing out: live, or a replay short of its end. The line into the rail runs only then. */
@@ -723,7 +725,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
               onOpen={openFinding}
               onHover={setRailHover}
             />
-            <ActivityPanel items={activity} scan={scan} panes={panes} onOpenStep={openStep} />
+            <ActivityPanel items={activity} checks={checksReached} scan={scan} order={order} panes={panes} stepLabel={stepLabel} onOpenStep={openStep} onHover={setRailHover} />
           </aside>
         </>
       ) : (

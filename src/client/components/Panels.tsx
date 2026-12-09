@@ -1,8 +1,8 @@
 import { PauseLinear, PlayLinear, RestartLinear } from '@emiluzelac/icona';
-import { type CSSProperties, memo, useEffect, useMemo, useRef, useState } from 'react';
-import { type Finding, type ScanRecord, SEVERITIES, type Severity } from '../../core/types.ts';
+import { type CSSProperties, type KeyboardEvent, memo, useEffect, useMemo, useRef, useState } from 'react';
+import { type Check, type CheckStatus, type Finding, type ScanRecord, SEVERITIES, type Severity } from '../../core/types.ts';
 import type { Playback } from '../hooks.ts';
-import { SEVERITY_WORD, SeverityBadge, SeverityIcon, type State } from '../icons.tsx';
+import { CheckBadge, SEVERITY_WORD, SeverityBadge, SeverityIcon, type State, StateIcon } from '../icons.tsx';
 import { KIND_COLOR, SEVERITY_COLOR } from '../palette.ts';
 import { Rich } from '../text.tsx';
 import { type ActivityItem, formatClock, formatMs, KIND_LABEL, type Snapshot, SPEEDS, speedLabel } from '../timeline.ts';
@@ -213,68 +213,235 @@ export const FindingsPanel = memo(function FindingsPanel({
   );
 });
 
-export const ActivityPanel = memo(function ActivityPanel({
-  items,
-  scan,
+type RailTab = 'activity' | 'checks';
+const RAIL_TABS: RailTab[] = ['activity', 'checks'];
+
+const CHECK_STATUSES: { status: CheckStatus; word: string; state: State }[] = [
+  { status: 'failed', word: 'Failed', state: 'problem' },
+  { status: 'not-checked', word: 'Not checked', state: 'nodata' },
+  { status: 'passed', word: 'Passed', state: 'ok' },
+];
+const CHECK_RANK: Record<CheckStatus, number> = { failed: 0, 'not-checked': 1, passed: 2 };
+
+/**
+ * The checks a scan made up to the playhead, newest first while it plays out and failed first once
+ * it has ended, as the findings are. The trace draws them too, but only this list reaches every one
+ * of them from the keyboard.
+ */
+function ChecksList({
+  checks,
+  total,
+  order,
   panes,
+  stepLabel,
   onOpenStep,
+  onHover,
 }: {
-  items: ActivityItem[];
-  scan: ScanRecord;
+  checks: Check[];
+  total: number;
+  order: 'found' | 'worst';
   panes: boolean;
+  stepLabel: (stepId: string) => string | null;
   onOpenStep: (stepId: string) => void;
+  onHover: (stepId: string | null) => void;
 }) {
+  const [filter, setFilter] = useState<CheckStatus | null>(null);
   const [shown, setShown] = useState(PAGE);
-  const kindOf = useMemo(() => new Map(scan.steps.map((s) => [s.id, s.kind])), [scan.steps]);
-  const visible = panes ? items : items.slice(0, shown);
+  const counts = useMemo(() => {
+    const c: Record<CheckStatus, number> = { failed: 0, 'not-checked': 0, passed: 0 };
+    for (const check of checks) c[check.status] += 1;
+    return c;
+  }, [checks]);
+  const sorted = useMemo(
+    // Reversed first, so checks made in the same millisecond stay newest first too (the sort is stable).
+    () => (order === 'found' ? [...checks].reverse().sort((a, b) => b.atMs - a.atMs) : [...checks].sort((a, b) => CHECK_RANK[a.status] - CHECK_RANK[b.status] || a.atMs - b.atMs)),
+    [checks, order]
+  );
+  const list = filter ? sorted.filter((c) => c.status === filter) : sorted;
+  const visible = panes ? list : list.slice(0, shown);
   return (
-    <section className="g-panel" aria-labelledby="g-activity-h">
-      <header className="g-panel-h">
-        <span className="g-pnum">03</span>
-        <h2 id="g-activity-h" className="g-ptitle">
-          Activity
-        </h2>
-        <span className="g-role">newest first</span>
-      </header>
+    <>
+      <div className="g-filters" role="group" aria-label="Filter checks by result">
+        <button type="button" className="g-chip" aria-pressed={filter === null} onClick={() => setFilter(null)}>
+          All <span className="g-num g-dim">{checks.length}</span>
+        </button>
+        {CHECK_STATUSES.map(({ status, word, state }) => (
+          <button
+            key={status}
+            type="button"
+            className="g-chip"
+            title={word}
+            data-state={state}
+            aria-pressed={filter === status}
+            onClick={() => setFilter(filter === status ? null : status)}
+            disabled={counts[status] === 0 && filter !== status}
+          >
+            <StateIcon state={state} size={12} />
+            <span className="g-chip-w">{word}</span> <span className="g-num g-dim">{counts[status]}</span>
+          </button>
+        ))}
+      </div>
       <div className={panes ? 'g-scroll' : undefined}>
-        {items.length === 0 ? (
-          <p className="g-note">The replay has not reached the first request yet.</p>
+        {list.length === 0 ? (
+          <p className="g-note">{total === 0 ? 'This scan made no checks.' : 'None yet at this point in the replay.'}</p>
         ) : (
-          <ol className="g-list">
-            {visible.map((it) => {
-              const kind = kindOf.get(it.stepId) ?? 'scope';
+          <ul className="g-list" onMouseLeave={() => onHover(null)}>
+            {visible.map((c) => {
+              const from = stepLabel(c.stepId);
               return (
-                <li key={it.key}>
-                  <button type="button" className="g-ev" data-kind={it.kind} onClick={() => onOpenStep(it.stepId)}>
-                    <time>T+{formatMs(it.atMs)}</time>
-                    {it.kind === 'finding' ? (
-                      <span className="g-ev-dia" style={{ background: SEVERITY_COLOR[it.severity ?? 'low'] }} aria-hidden="true" />
-                    ) : (
-                      <span
-                        className="g-ev-dot"
-                        style={it.kind === 'start' ? { boxShadow: `inset 0 0 0 1.5px ${KIND_COLOR[kind]}` } : { background: KIND_COLOR[kind] }}
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="g-ev-t">
-                      <span className="g-sr">
-                        {it.kind === 'finding' ? `${it.severity} finding: ` : it.kind === 'start' ? `${KIND_LABEL[kind]} started: ` : `${KIND_LABEL[kind]} done: `}
-                      </span>
-                      <Rich text={it.text} />
-                      {it.kind === 'end' && it.status === 'error' && <span className="g-ev-err"> · failed</span>}
+                <li key={c.id}>
+                  <button
+                    type="button"
+                    className="g-row"
+                    data-check={c.id}
+                    data-status={c.status}
+                    onClick={() => onOpenStep(c.stepId)}
+                    onMouseEnter={() => onHover(c.stepId)}
+                    onFocus={() => onHover(c.stepId)}
+                    onBlur={() => onHover(null)}
+                  >
+                    <span className="g-row-t">
+                      <Rich text={c.name} />
                     </span>
+                    <CheckBadge status={c.status} />
+                    <span className="g-row-m">
+                      <span>{c.category}</span>
+                      <span className="g-num">T+{formatMs(c.atMs)}</span>
+                    </span>
+                    {from && (
+                      <span className="g-row-by">
+                        from <Rich text={from} />
+                      </span>
+                    )}
                   </button>
                 </li>
               );
             })}
-          </ol>
+          </ul>
         )}
       </div>
-      {!panes && items.length > visible.length && (
+      {!panes && list.length > visible.length && (
         <button type="button" className="g-btn g-more" onClick={() => setShown((n) => n + PAGE * 2)}>
-          Show {Math.min(PAGE * 2, items.length - visible.length)} more
+          Show {Math.min(PAGE * 2, list.length - visible.length)} more
         </button>
       )}
+    </>
+  );
+}
+
+export const ActivityPanel = memo(function ActivityPanel({
+  items,
+  checks,
+  scan,
+  order,
+  panes,
+  stepLabel,
+  onOpenStep,
+  onHover,
+}: {
+  items: ActivityItem[];
+  /** The checks up to the playhead. */
+  checks: Check[];
+  scan: ScanRecord;
+  order: 'found' | 'worst';
+  panes: boolean;
+  stepLabel: (stepId: string) => string | null;
+  onOpenStep: (stepId: string) => void;
+  onHover: (stepId: string | null) => void;
+}) {
+  const [tab, setTab] = useState<RailTab>('activity');
+  const tabRefs = useRef<Record<RailTab, HTMLButtonElement | null>>({ activity: null, checks: null });
+  const [shown, setShown] = useState(PAGE);
+  const kindOf = useMemo(() => new Map(scan.steps.map((s) => [s.id, s.kind])), [scan.steps]);
+  const visible = panes ? items : items.slice(0, shown);
+  // Selection follows focus: the arrow keys, Home and End move between the two tabs.
+  const onTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const at = RAIL_TABS.indexOf(tab);
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    const next = step ? RAIL_TABS[(at + step + RAIL_TABS.length) % RAIL_TABS.length] : e.key === 'Home' ? RAIL_TABS[0] : e.key === 'End' ? RAIL_TABS[RAIL_TABS.length - 1] : null;
+    if (!next) return;
+    e.preventDefault();
+    setTab(next);
+    tabRefs.current[next]?.focus();
+  };
+  return (
+    <section className="g-panel" aria-labelledby="g-activity-h">
+      <header className="g-panel-h" data-tabs="">
+        <span className="g-pnum">03</span>
+        <h2 id="g-activity-h" className="g-sr">
+          Activity and checks
+        </h2>
+        <div className="g-tabs" role="tablist" aria-labelledby="g-activity-h" onKeyDown={onTabKey}>
+          {RAIL_TABS.map((t) => (
+            <button
+              key={t}
+              ref={(el) => {
+                tabRefs.current[t] = el;
+              }}
+              type="button"
+              role="tab"
+              id={`g-tab-${t}`}
+              className="g-tab g-ptitle"
+              aria-selected={tab === t}
+              tabIndex={tab === t ? 0 : -1}
+              onClick={() => setTab(t)}
+            >
+              {t === 'activity' ? (
+                'Activity'
+              ) : (
+                <>
+                  Checks <span className="g-num g-dim">{checks.length}</span>
+                </>
+              )}
+            </button>
+          ))}
+        </div>
+        <span className="g-role">{tab === 'activity' || order === 'found' ? 'newest first' : checks.length > 1 ? 'failed first' : ''}</span>
+      </header>
+      <div className="g-tabpanel" role="tabpanel" aria-labelledby="g-tab-activity" hidden={tab !== 'activity'} tabIndex={items.length === 0 ? 0 : undefined}>
+        <div className={panes ? 'g-scroll' : undefined}>
+          {items.length === 0 ? (
+            <p className="g-note">The replay has not reached the first request yet.</p>
+          ) : (
+            <ol className="g-list">
+              {visible.map((it) => {
+                const kind = kindOf.get(it.stepId) ?? 'scope';
+                return (
+                  <li key={it.key}>
+                    <button type="button" className="g-ev" data-kind={it.kind} onClick={() => onOpenStep(it.stepId)}>
+                      <time>T+{formatMs(it.atMs)}</time>
+                      {it.kind === 'finding' ? (
+                        <span className="g-ev-dia" style={{ background: SEVERITY_COLOR[it.severity ?? 'low'] }} aria-hidden="true" />
+                      ) : (
+                        <span
+                          className="g-ev-dot"
+                          style={it.kind === 'start' ? { boxShadow: `inset 0 0 0 1.5px ${KIND_COLOR[kind]}` } : { background: KIND_COLOR[kind] }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="g-ev-t">
+                        <span className="g-sr">
+                          {it.kind === 'finding' ? `${it.severity} finding: ` : it.kind === 'start' ? `${KIND_LABEL[kind]} started: ` : `${KIND_LABEL[kind]} done: `}
+                        </span>
+                        <Rich text={it.text} />
+                        {it.kind === 'end' && it.status === 'error' && <span className="g-ev-err"> · failed</span>}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </div>
+        {!panes && items.length > visible.length && (
+          <button type="button" className="g-btn g-more" onClick={() => setShown((n) => n + PAGE * 2)}>
+            Show {Math.min(PAGE * 2, items.length - visible.length)} more
+          </button>
+        )}
+      </div>
+      <div className="g-tabpanel" role="tabpanel" aria-labelledby="g-tab-checks" hidden={tab !== 'checks'} tabIndex={checks.length === 0 ? 0 : undefined}>
+        <ChecksList checks={checks} total={scan.checks.length} order={order} panes={panes} stepLabel={stepLabel} onOpenStep={onOpenStep} onHover={onHover} />
+      </div>
     </section>
   );
 });
