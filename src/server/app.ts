@@ -8,7 +8,7 @@ import { parseScanRequest, runPortableScan } from '../core/requests.ts';
 import { searchPackages } from '../core/packageSearch.ts';
 import { isAppPath } from '../core/routes.ts';
 import { ScanInputError } from '../core/scanners/dependencies.ts';
-import type { AgentTokenSummary } from '../core/types.ts';
+import { type AgentTokenSummary, inventorySize } from '../core/types.ts';
 import {
   clearedSessionCookie,
   FailureLimiter,
@@ -237,6 +237,16 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
       } catch (err) {
         res.status(502).json({ error: err instanceof Error ? err.message : 'The registry did not answer.' });
       }
+    })
+  );
+
+  // --- what the advisory feed can match against ---------------------------------------------
+
+  app.get(
+    '/api/inventory',
+    authed,
+    asyncRoute(async (_req, res) => {
+      res.json(inventorySize(await store.inventoryByScan()));
     })
   );
 

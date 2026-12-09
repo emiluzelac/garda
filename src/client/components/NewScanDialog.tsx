@@ -14,6 +14,7 @@ import { type ComponentType, type DragEvent, type FormEvent, type InputHTMLAttri
 import { DEPS_DEV_SYSTEM, ECOSYSTEMS, MAX_UPLOAD_BYTES, SUPPORTED_FILES } from '../../core/catalog.ts';
 import { canSearch, type PackageSuggestion, shortCount } from '../../core/packageSearch.ts';
 import type { ScanRequest } from '../../core/requests.ts';
+import type { InventorySize } from '../../core/types.ts';
 import type { Backend } from '../backend.ts';
 import { StateIcon } from '../icons.tsx';
 import { AgentPanel } from './AgentPanel.tsx';
@@ -26,7 +27,7 @@ const KINDS: { id: Kind; name: string; what: string; Icon: ComponentType<{ size?
   { id: 'dependencies', name: 'Lockfile', what: 'Every dependency against OSV', Icon: DocumentTextBoldDuotone },
   { id: 'package', name: 'Package', what: 'One version, every advisory', Icon: BoxBoldDuotone },
   { id: 'github', name: 'Repository', what: 'A GitHub repo and its dependencies', Icon: CodeBoldDuotone },
-  { id: 'dns', name: 'Domain', what: 'SPF, DMARC, MTA-STS, CAA, DNSSEC', Icon: Radar2BoldDuotone },
+  { id: 'dns', name: 'Domain', what: 'SPF, DKIM, DMARC, mail servers, DNSSEC', Icon: Radar2BoldDuotone },
   { id: 'advisories', name: 'Advisories', what: 'Newest advisories against your packages', Icon: ShieldWarningBoldDuotone },
   { id: 'agent', name: 'Machine', what: 'Ports, firewall, SSH, updates', Icon: LaptopBoldDuotone, server: true },
   { id: 'import', name: 'Import', what: 'A scan saved as JSON', Icon: ImportBoldDuotone },
@@ -303,6 +304,18 @@ function NewScanBody({ backend, onClose, onStarted }: { backend: Backend; onClos
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ecosystem, setEcosystem] = useState<string>('npm');
+  /** What the advisory feed could match against; null while it is counted. */
+  const [inventory, setInventory] = useState<InventorySize | null>(null);
+  useEffect(() => {
+    let stop = false;
+    backend.inventory().then(
+      (size) => !stop && setInventory(size),
+      () => !stop && setInventory({ versions: 0, scans: 0 })
+    );
+    return () => {
+      stop = true;
+    };
+  }, [backend]);
 
   const choose = (k: Kind) => {
     setKind(k);
@@ -375,13 +388,16 @@ function NewScanBody({ backend, onClose, onStarted }: { backend: Backend; onClos
         <fieldset className="g-kinds">
           <legend className="g-sr">What to scan</legend>
           {KINDS.map(({ id, name, what, Icon, server: needsServer }) => {
-            const off = needsServer && !server;
+            // The feed only matches advisories to package versions earlier scans found, so it stays
+            // off until the count is in and is not zero.
+            const noInventory = id === 'advisories' && inventory !== null && inventory.versions === 0;
+            const off = (needsServer && !server) || (id === 'advisories' && (inventory === null || inventory.versions === 0));
             return (
               <label key={id} className="g-kind" data-off={off || undefined}>
                 <input type="radio" name="kind" className="g-sr" value={id} checked={kind === id} disabled={off} onChange={() => choose(id)} />
                 <Icon size={24} aria-hidden={true} />
                 <span className="g-kind-n">{name}</span>
-                <span className="g-kind-w">{off ? 'Needs a Garda server' : what}</span>
+                <span className="g-kind-w">{needsServer && !server ? 'Needs a Garda server' : noInventory ? 'Scan a package, lockfile or repository first' : what}</span>
               </label>
             );
           })}
@@ -448,7 +464,7 @@ function NewScanBody({ backend, onClose, onStarted }: { backend: Backend; onClos
                 label="example.com"
                 required
                 autoFocus
-                hint="Read through Google Public DNS: SPF, DMARC, MTA-STS, CAA and DNSSEC. DKIM keys sit under names only the sender knows, so DNS alone cannot check them."
+                hint="Read through Google Public DNS: SPF and every record it includes, DKIM at the selectors the big mail services use, DMARC and its report addresses, mail servers with MTA-STS, DANE and TLS-RPT, name servers, CAA and DNSSEC."
               />
             )}
             {kind === 'advisories' && (
@@ -461,7 +477,13 @@ function NewScanBody({ backend, onClose, onStarted }: { backend: Backend; onClos
                     </option>
                   ))}
                 </Select>
-                <p className="g-hint">The newest reviewed advisories from GitHub, each matched against the package versions your earlier scans found.</p>
+                <p className="g-hint">
+                  The 30 newest reviewed advisories from GitHub, each matched against{' '}
+                  {inventory
+                    ? `the ${inventory.versions} package version${inventory.versions === 1 ? '' : 's'} your ${inventory.scans === 1 ? 'earlier scan' : `${inventory.scans} earlier scans`} found`
+                    : 'the package versions your earlier scans found'}
+                  . An advisory becomes a finding only when OSV.dev confirms it affects a version you have.
+                </p>
               </>
             )}
             {kind === 'import' && (

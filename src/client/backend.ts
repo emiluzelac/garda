@@ -1,7 +1,17 @@
 import { type PackageSuggestion, searchPackages } from '../core/packageSearch.ts';
 import { applyScanEvent, sanitizeScanRecord } from '../core/events.ts';
 import type { RunHooks, ScanRequest } from '../core/requests.ts';
-import { type AgentTokenSummary, type InventoryEntry, type ScanEvent, type ScanRecord, type ScanSummary, type SourceType, summarizeScan } from '../core/types.ts';
+import {
+  type AgentTokenSummary,
+  type InventoryEntry,
+  inventorySize,
+  type InventorySize,
+  type ScanEvent,
+  type ScanRecord,
+  type ScanSummary,
+  type SourceType,
+  summarizeScan,
+} from '../core/types.ts';
 
 /**
  * Where scans run and live. A self-hosted Garda server runs them (web scans included) and keeps
@@ -30,6 +40,8 @@ export interface Backend {
   subscribe(fn: (msg: LiveMessage) => void): () => void;
   /** Package names matching what was typed, for the ecosystems with a public search. */
   searchPackages(ecosystem: string, query: string, signal?: AbortSignal): Promise<PackageSuggestion[]>;
+  /** How many package versions earlier scans found, for the advisory feed to match. */
+  inventory(): Promise<InventorySize>;
 }
 
 export class ApiError extends Error {
@@ -147,6 +159,7 @@ export function serverBackend(): Backend {
     importScan: async (raw) => (await api<{ id: string }>('/api/scans/import', { method: 'POST', json: raw })).id,
     searchPackages: async (ecosystem, query, signal) =>
       (await api<{ packages: PackageSuggestion[] }>(`/api/packages/search?${new URLSearchParams({ ecosystem, q: query })}`, { signal })).packages,
+    inventory: () => api<InventorySize>('/api/inventory'),
     subscribe: (fn) => {
       listeners.add(fn);
       closed = false;
@@ -222,16 +235,18 @@ export function browserBackend(): Backend {
     emit({ type: 'scan-saved', summary: summarizeScan(scan) });
   };
 
-  const inventory = async (): Promise<InventoryEntry[]> => {
+  const inventoryByScan = async (): Promise<InventoryEntry[][]> => {
     const db = await dbp;
     const all = (await request(db.transaction('scans').objectStore('scans').getAll())) as ScanRecord[];
-    return all.filter((s) => s.status === 'finished').flatMap((s) => s.inventory ?? []);
+    return all.filter((s) => s.status === 'finished' && s.inventory?.length).map((s) => s.inventory ?? []);
   };
+  const inventory = async (): Promise<InventoryEntry[]> => (await inventoryByScan()).flat();
 
   return {
     mode: 'browser',
     supports: (type) => type !== 'web',
     searchPackages: (ecosystem, query, signal) => searchPackages(ecosystem, query, signal),
+    inventory: async () => inventorySize(await inventoryByScan()),
     list: async () => {
       const db = await dbp;
       const all = (await request(db.transaction('summaries').objectStore('summaries').getAll())) as ScanSummary[];

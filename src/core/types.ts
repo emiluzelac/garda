@@ -85,6 +85,19 @@ export interface Check {
 
 export type ScanStatus = 'running' | 'finished' | 'failed';
 
+/** What the advisory feed can be matched against: distinct package versions, from how many scans. */
+export interface InventorySize {
+  versions: number;
+  scans: number;
+}
+
+/** Counts distinct package versions in an inventory. */
+export function inventorySize(perScan: InventoryEntry[][]): InventorySize {
+  const seen = new Set<string>();
+  for (const list of perScan) for (const e of list) seen.add(`${e.ecosystem}|${e.name.toLowerCase()}|${e.version}`);
+  return { versions: seen.size, scans: perScan.filter((l) => l.length > 0).length };
+}
+
 /** One package version a dependency scan checked, kept so later advisories can be matched to it. */
 export interface InventoryEntry {
   ecosystem: string;

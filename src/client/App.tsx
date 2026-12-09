@@ -9,6 +9,7 @@ import {
   TrashBinMinimalisticLinear,
 } from '@emiluzelac/icona';
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { applyScanEvent } from '../core/events.ts';
 import type { ScanRequest } from '../core/requests.ts';
 import { describeAddress, downloadName, isAppPath, requestFromAddress, resolveAddress, scanAddress } from '../core/routes.ts';
@@ -21,7 +22,7 @@ import { NewScanDialog } from './components/NewScanDialog.tsx';
 import { ActivityPanel, FindingsPanel, Kpis, PlaybackBar } from './components/Panels.tsx';
 import { useClock, useMedia, usePlayback, useReducedMotion } from './hooks.ts';
 import { Logo, Mark, StateBadge, StateIcon } from './icons.tsx';
-import { activityAt, computeLayout, snapshotAt } from './timeline.ts';
+import { activityAt, computeLayout, foundOrder, snapshotAt } from './timeline.ts';
 
 type Gate = { phase: 'loading' } | { phase: 'sign-in'; info: SessionInfo } | { phase: 'ready'; backend: Backend } | { phase: 'error'; message: string };
 
@@ -206,6 +207,10 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
   const [drawer, setDrawer] = useState<DrawerTarget | null>(null);
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [newOpen, setNewOpen] = useState(false);
+  /** The step behind the finding card under the pointer or keyboard focus: its path lights up in the trace. */
+  const [railHover, setRailHover] = useState<string | null>(null);
+  /** The rail lists findings as they are found while a scan plays out, and worst first once it has ended. */
+  const [order, setOrder] = useState<'found' | 'worst'>('worst');
   const [deleting, setDeleting] = useState<{ busy: boolean; error: string | null } | null>(null);
 
   const reducedMotion = useReducedMotion();
@@ -307,6 +312,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
   useEffect(() => {
     setDrawer(null);
     setSelectedStepId(null);
+    setRailHover(null);
     setMissing(false);
     if (!selectedId) {
       setScan(null);
@@ -384,16 +390,50 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
   const activityKey = snapshot ? `${scan?.id}:${snapshot.done}:${snapshot.running}:${snapshot.findings.length}:${scan?.steps.length}` : '';
   const activity = useMemo(() => (scan && snapshot ? activityAt(scan, snapshot.playheadMs, panes ? 60 : 40) : []), [activityKey, panes]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The rail's top finding (worst, then newest) or the one picked is drawn joined to its card.
-  const focusFinding = drawer?.kind === 'finding' ? (findings.find((f) => f.id === drawer.id) ?? null) : (findings[0] ?? null);
+  const running = scan?.status === 'running';
+  /** The scan is playing out: live, or a replay short of its end. The line into the rail runs only then. */
+  const inProgress = Boolean(scan) && (running || playback.following || playback.playhead < (scan?.durationMs ?? 0));
+
+  // Newest first while it plays, worst first once it ends. The change animates where the browser
+  // can (a view transition per card) and is announced once by the panel.
+  const orderFor = useRef<string | null>(null);
+  const orderRef = useRef(order);
+  orderRef.current = order;
+  const findingCount = findings.length;
+  useEffect(() => {
+    if (!scan) return;
+    const want = inProgress ? 'found' : 'worst';
+    if (orderFor.current !== scan.id) {
+      orderFor.current = scan.id;
+      setOrder(want);
+      return;
+    }
+    if (want === orderRef.current) return;
+    const apply = () => flushSync(() => setOrder(want));
+    const list = document.querySelector<HTMLElement>('[data-findings-list]');
+    type Transitioning = { startViewTransition?: (update: () => void) => { finished: Promise<void> } };
+    const start = (list as (HTMLElement & Transitioning) | null)?.startViewTransition?.bind(list) ?? (document as Document & Transitioning).startViewTransition?.bind(document);
+    if (reducedMotion || !list || !start || findingCount < 2 || findingCount > 120) {
+      apply();
+      return;
+    }
+    list.dataset.settling = '';
+    start(apply).finished.finally(() => delete list.dataset.settling);
+  }, [inProgress, scan?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const listed = useMemo(() => (order === 'found' ? [...findings].sort(foundOrder) : findings), [findings, order]);
+  /** The finding found last, up to the playhead; the line follows it while the scan plays out. */
+  const newest = useMemo(() => (inProgress && findings.length > 0 ? [...findings].sort(foundOrder)[0] : null), [findings, inProgress]);
+  const drawerFinding = drawer?.kind === 'finding' ? (findings.find((f) => f.id === drawer.id) ?? null) : null;
+  const focusFinding = drawerFinding ?? newest;
   const connector = useRef<SVGSVGElement | null>(null);
   const focusRef = useRef<{ id: string; on: boolean } | null>(null);
-  focusRef.current = focusFinding ? { id: focusFinding.id, on: panes && drawer === null } : null;
+  focusRef.current = newest ? { id: newest.id, on: panes && drawer === null && inProgress && focusFinding === newest } : null;
   const onFocusPoint = useCallback((point: { x: number; y: number } | null) => {
     const svg = connector.current;
     if (!svg) return;
     const focus = focusRef.current;
-    const card = point && focus?.on ? document.querySelector<HTMLElement>(`[data-finding="${CSS.escape(focus.id)}"]`) : null;
+    const card = point && focus?.on ? document.querySelector<HTMLElement>(`.g-row[data-finding="${CSS.escape(focus.id)}"]`) : null;
     const box = card?.closest('.g-scroll')?.getBoundingClientRect();
     const r = card?.getBoundingClientRect();
     if (!point || !r || !box || r.top < box.top - 4 || r.top + 24 > box.bottom) {
@@ -408,8 +448,26 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
     const dot = svg.querySelector('circle');
     dot?.setAttribute('cx', x2.toFixed(1));
     dot?.setAttribute('cy', y2.toFixed(1));
+    svg.dataset.lineTo = focus?.id ?? '';
     svg.dataset.on = 'true';
   }, []);
+
+  /** Closing the drawer also lets go of the step it lit up, so the trace is whole again. */
+  const closeDrawer = useCallback(() => {
+    setDrawer(null);
+    setSelectedStepId(null);
+  }, []);
+  // Going back before what the drawer shows (restart, scrubbing) closes it.
+  const drawerAhead =
+    drawer !== null &&
+    scan !== null &&
+    !(drawer.kind === 'finding'
+      ? scan.findings.some((f) => f.id === drawer.id && f.atMs <= playback.playhead)
+      : scan.steps.some((st) => st.id === drawer.id && st.startMs <= playback.playhead));
+  useEffect(() => {
+    if (drawerAhead) closeDrawer();
+  }, [drawerAhead, closeDrawer]);
+  const replay = { ...playback, restart: () => (closeDrawer(), playback.restart()) };
 
   const openFinding = useCallback((f: Finding) => {
     setSelectedStepId(f.stepId);
@@ -434,7 +492,22 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
   );
 
   const unmatchedRequest: ScanRequest | null = unmatched ? requestFromAddress(unmatched) : null;
-  const canScanNow = unmatchedRequest !== null && (unmatchedRequest.type !== 'web' || backend.mode === 'server');
+  // The advisory feed needs package versions from earlier scans to match against.
+  const [inventoryVersions, setInventoryVersions] = useState<number | null>(null);
+  const wantsInventory = unmatchedRequest?.type === 'advisories';
+  useEffect(() => {
+    if (!wantsInventory) return;
+    let stop = false;
+    backend.inventory().then(
+      (size) => !stop && setInventoryVersions(size.versions),
+      () => !stop && setInventoryVersions(0)
+    );
+    return () => {
+      stop = true;
+    };
+  }, [backend, wantsInventory]);
+  const canScanNow =
+    unmatchedRequest !== null && (unmatchedRequest.type !== 'web' || backend.mode === 'server') && (unmatchedRequest.type !== 'advisories' || (inventoryVersions ?? 0) > 0);
   const runUnmatched = async () => {
     if (!unmatchedRequest) return;
     setScanNow({ busy: true, error: null });
@@ -472,7 +545,6 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
     }
   };
 
-  const running = scan?.status === 'running';
   const heroState = snapshot && (snapshot.severity.critical + snapshot.severity.high > 0 ? 'problem' : snapshot.severity.medium > 0 ? 'watch' : undefined);
 
   return (
@@ -584,12 +656,13 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
               selectedStepId={selectedStepId}
               onSelectStep={openStep}
               focusStepId={focusFinding?.stepId ?? null}
+              hoverStepId={railHover}
               onFocusPoint={panes ? onFocusPoint : undefined}
             />
           </section>
-          <PlaybackBar scan={scan} playback={playback} />
+          <PlaybackBar scan={scan} playback={replay} />
           {panes && (
-            <svg ref={connector} className="g-connector" data-sev={focusFinding?.severity} aria-hidden="true">
+            <svg ref={connector} className="g-connector" data-sev={newest?.severity} aria-hidden="true">
               <path className="g-connector-glow" />
               <path className="g-connector-line" />
               <circle r="3" />
@@ -597,13 +670,15 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
           )}
           <aside className="g-rail">
             <FindingsPanel
-              findings={findings}
+              findings={listed}
               total={scan.findings.length}
+              order={order}
               panes={panes}
               selectedId={drawer?.kind === 'finding' ? drawer.id : null}
-              focusId={panes ? (focusFinding?.id ?? null) : null}
+              focusId={panes && inProgress ? (newest?.id ?? null) : null}
               stepLabel={stepLabel}
               onOpen={openFinding}
+              onHover={setRailHover}
             />
             <ActivityPanel items={activity} scan={scan} panes={panes} onOpenStep={openStep} />
           </aside>
@@ -667,7 +742,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
           </div>
         </section>
       )}
-      <Drawer scan={scan} layout={layout} target={drawer} onClose={() => setDrawer(null)} />
+      <Drawer scan={scan} layout={layout} target={drawer} docked={panes} onClose={closeDrawer} />
       <NewScanDialog open={newOpen} backend={backend} onClose={() => setNewOpen(false)} onStarted={started} />
       <ConfirmDialog
         open={deleting !== null}

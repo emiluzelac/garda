@@ -246,7 +246,9 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
       subtitle: `Web and TLS · HTTP ${page.statusCode}${chain.length > 1 ? ` after ${chain.length - 1} redirect${chain.length > 2 ? 's' : ''}` : ''}`,
     });
 
-    // Everything else runs in parallel against the final address.
+    // Everything else runs in parallel against the final address. The page's own headers are
+    // already here, so their checks come first; each probe's checks follow as soon as its own
+    // answer arrives, so findings appear along the way instead of all at the end.
     const tlsStep = isHttps ? rec.step({ parent: resolveStep, stage: 2, kind: 'tls', label: `TLS handshake with ${host}` }) : null;
     const legacyStep = isHttps ? rec.step({ parent: resolveStep, stage: 2, kind: 'tls', label: 'Handshake limited to TLS 1.0 and 1.1' }) : null;
     const port80Step = isHttps ? rec.step({ parent: root, stage: 2, kind: 'http', label: `GET http://${target.url.hostname}/`, target: `http://${target.url.hostname}/` }) : null;
@@ -258,16 +260,17 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
         (v) => ({ ok: true as const, v }),
         (e: Error) => ({ ok: false as const, e })
       );
+
     // The legacy handshake and port 80 can fail on purpose (refused is the good answer), so those
-    // steps are closed by the checks below rather than marked as errors here.
-    const [tlsRes, legacyRes, port80Res, secTxtRes, corsRes] = await Promise.all([
-      tlsStep ? settle(rec.track(tlsStep, handshake(target, rec.signal))) : null,
-      legacyStep ? settle(handshake(target, rec.signal, { min: 'TLSv1', max: 'TLSv1.1' })) : null,
-      port80Step ? settle(resolveSafeTargetUrl(`http://${target.url.hostname}/`).then((t) => request(t, rec.signal))) : null,
-      settle(rec.track(secTxtStep, request(target, rec.signal, { path: '/.well-known/security.txt', headers: { Accept: 'text/plain' } }))),
-      settle(rec.track(corsStep, request(target, rec.signal, { headers: { Origin: 'https://garda-cors-check.invalid' } }))),
-    ]);
-    if (rec.signal.aborted) throw rec.signal.reason;
+    // steps are closed by their checks rather than marked as errors here.
+    const tlsP = tlsStep ? settle(rec.track(tlsStep, handshake(target, rec.signal))) : null;
+    const legacyP = legacyStep ? settle(handshake(target, rec.signal, { min: 'TLSv1', max: 'TLSv1.1' })) : null;
+    const port80P = port80Step ? settle(resolveSafeTargetUrl(`http://${target.url.hostname}/`).then((t) => request(t, rec.signal))) : null;
+    const secTxtP = settle(rec.track(secTxtStep, request(target, rec.signal, { path: '/.well-known/security.txt', headers: { Accept: 'text/plain' } })));
+    const corsP = settle(rec.track(corsStep, request(target, rec.signal, { headers: { Origin: 'https://garda-cors-check.invalid' } })));
+    const alive = () => {
+      if (rec.signal.aborted) throw rec.signal.reason;
+    };
 
     const h = page.headers;
 
@@ -289,188 +292,6 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
           target: target.url.href,
         },
       });
-    }
-
-    if (tlsStep && tlsRes) {
-      if (!tlsRes.ok && legacyRes?.ok) {
-        rec.check({
-          parent: tlsStep,
-          name: `Offers only ${legacyRes.v.protocol}`,
-          category: 'TLS protocol',
-          target: `${host}:443`,
-          status: 'failed',
-          finding: {
-            title: `${host} offers only ${legacyRes.v.protocol}`,
-            severity: 'high',
-            category: 'TLS protocol',
-            description: 'Current browsers refuse TLS 1.0 and 1.1, so most visitors cannot open the site at all, and the protocol has known weaknesses.',
-            evidence: `A modern handshake failed (${tlsRes.e.message}); one limited to TLS 1.0 and 1.1 completed with ${legacyRes.v.protocol} (${legacyRes.v.cipher}).`,
-            remediation: 'Enable TLS 1.2 and 1.3 and turn off older versions.',
-            target: `${host}:443`,
-          },
-        });
-      } else if (!tlsRes.ok) {
-        rec.check({ parent: tlsStep, name: 'Certificate', category: 'TLS certificate', target: `${host}:443`, status: 'not-checked', note: tlsRes.e.message });
-      } else {
-        const t = tlsRes.v;
-        const chainProblem = t.chainError
-          ? (CHAIN_ERRORS[t.chainError] ?? { title: `is not trusted (${t.chainError})`, severity: 'high' as Severity, text: 'Browsers refuse the connection.' })
-          : null;
-        if (chainProblem) {
-          rec.check({
-            parent: tlsStep,
-            name: `Certificate ${chainProblem.title}`,
-            category: 'TLS certificate',
-            target: `${host}:443`,
-            status: 'failed',
-            finding: {
-              title: `${host}'s certificate ${chainProblem.title}`,
-              severity: chainProblem.severity,
-              category: 'TLS certificate',
-              description: chainProblem.text,
-              evidence: `OpenSSL: ${t.chainError}. Subject ${t.subject ?? 'unknown'}, issuer ${t.issuer ?? 'unknown'}, valid to ${t.validTo ?? 'unknown'}.`,
-              remediation: 'Install a certificate from a public authority for this name, served with its full intermediate chain, and automate renewal.',
-              target: `${host}:443`,
-            },
-          });
-        } else {
-          rec.check({
-            parent: tlsStep,
-            name: `Certificate is trusted (issued by ${t.issuer ?? 'a public authority'})`,
-            category: 'TLS certificate',
-            target: `${host}:443`,
-            status: 'passed',
-          });
-        }
-        if (t.identityError) {
-          rec.check({
-            parent: tlsStep,
-            name: 'Certificate does not match the host name',
-            category: 'TLS certificate',
-            target: `${host}:443`,
-            status: 'failed',
-            finding: {
-              title: `${host}'s certificate is for another name`,
-              severity: 'high',
-              category: 'TLS certificate',
-              description: 'Browsers refuse a certificate that does not name the host they connected to.',
-              evidence: t.identityError,
-              remediation: `Issue a certificate whose subject alternative names include ${host}.`,
-              target: `${host}:443`,
-            },
-          });
-        } else {
-          rec.check({ parent: tlsStep, name: `Certificate names ${host}`, category: 'TLS certificate', target: `${host}:443`, status: 'passed' });
-        }
-        if (t.daysLeft !== null && t.daysLeft >= 0 && t.daysLeft <= 14 && !chainProblem) {
-          rec.check({
-            parent: tlsStep,
-            name: `Certificate expires in ${t.daysLeft} days`,
-            category: 'TLS certificate',
-            target: `${host}:443`,
-            status: 'failed',
-            finding: {
-              title: `${host}'s certificate expires in ${t.daysLeft} days`,
-              severity: t.daysLeft <= 3 ? 'high' : 'medium',
-              category: 'TLS certificate',
-              description: 'When it expires, browsers block the site until a new certificate is installed.',
-              evidence: `Valid to ${t.validTo}, issued by ${t.issuer ?? 'unknown'}.`,
-              remediation: 'Renew it now and check that automatic renewal works.',
-              target: `${host}:443`,
-            },
-          });
-        } else if (t.daysLeft !== null && t.daysLeft > 14) {
-          rec.check({ parent: tlsStep, name: `Certificate valid for ${t.daysLeft} more days`, category: 'TLS certificate', target: `${host}:443`, status: 'passed' });
-        }
-        const modern = t.protocol === 'TLSv1.3' || t.protocol === 'TLSv1.2';
-        rec.check({
-          parent: tlsStep,
-          name: modern ? `Negotiated ${t.protocol} (${t.cipher})` : `Negotiated ${t.protocol ?? 'an unknown protocol'}`,
-          category: 'TLS protocol',
-          target: `${host}:443`,
-          status: modern ? 'passed' : 'failed',
-          finding: modern
-            ? undefined
-            : {
-                title: `${host} negotiates ${t.protocol} by default`,
-                severity: 'high',
-                category: 'TLS protocol',
-                description: 'TLS 1.0 and 1.1 have known weaknesses and are refused by current browsers.',
-                evidence: `A modern client was given ${t.protocol} with ${t.cipher}.`,
-                remediation: 'Enable TLS 1.2 and 1.3 and turn off older versions.',
-                target: `${host}:443`,
-              },
-        });
-      }
-    }
-
-    if (legacyStep && legacyRes) {
-      if (legacyRes.ok && tlsRes && !tlsRes.ok) {
-        // Already reported above as "offers only".
-        rec.end(legacyStep, 'ok', { detail: `Completed with ${legacyRes.v.protocol}` });
-      } else if (legacyRes.ok) {
-        rec.end(legacyStep, 'ok', { detail: `Completed with ${legacyRes.v.protocol}` });
-        rec.check({
-          parent: legacyStep,
-          name: `Still accepts ${legacyRes.v.protocol}`,
-          category: 'TLS protocol',
-          target: `${host}:443`,
-          status: 'failed',
-          finding: {
-            title: `${host} still accepts ${legacyRes.v.protocol}`,
-            severity: 'medium',
-            category: 'TLS protocol',
-            description: 'Old clients, or an attacker forcing a downgrade, can still connect with a protocol version that has known weaknesses.',
-            evidence: `A handshake limited to TLS 1.0 and 1.1 completed with ${legacyRes.v.protocol} (${legacyRes.v.cipher}).`,
-            remediation: 'Set the minimum TLS version to 1.2.',
-            target: `${host}:443`,
-          },
-        });
-      } else if (/refused that TLS version|alert|handshake|closed the connection|no protocols|unsupported/i.test(legacyRes.e.message)) {
-        rec.end(legacyStep, 'ok', { detail: `Refused: ${legacyRes.e.message}` });
-        rec.check({ parent: legacyStep, name: 'Refuses TLS 1.0 and 1.1', category: 'TLS protocol', target: `${host}:443`, status: 'passed' });
-      } else {
-        rec.end(legacyStep, 'error', { detail: legacyRes.e.message });
-        rec.check({ parent: legacyStep, name: 'TLS 1.0 and 1.1', category: 'TLS protocol', target: `${host}:443`, status: 'not-checked', note: legacyRes.e.message });
-      }
-    }
-
-    if (port80Step && port80Res) {
-      if (!port80Res.ok) {
-        const closed = /refused|not reachable|timed out|No answer/i.test(port80Res.e.message);
-        rec.end(port80Step, closed ? 'ok' : 'error', { detail: port80Res.e.message });
-        rec.check({
-          parent: port80Step,
-          name: closed ? 'Port 80 is closed' : 'Port 80',
-          category: 'Transport security',
-          target: `http://${host}/`,
-          status: closed ? 'passed' : 'not-checked',
-          note: port80Res.e.message,
-        });
-      } else {
-        const p = port80Res.v;
-        rec.end(port80Step, 'ok', { detail: `HTTP ${p.statusCode}` });
-        const location = header(p.headers, 'location');
-        const toHttps = p.statusCode >= 300 && p.statusCode < 400 && Boolean(location?.startsWith('https://'));
-        rec.check({
-          parent: port80Step,
-          name: toHttps ? `Port 80 redirects to HTTPS (${p.statusCode})` : `Port 80 answers HTTP ${p.statusCode} without moving to HTTPS`,
-          category: 'Transport security',
-          target: `http://${host}/`,
-          status: toHttps ? 'passed' : 'failed',
-          finding: toHttps
-            ? undefined
-            : {
-                title: `http://${host}/ does not redirect to HTTPS`,
-                severity: 'medium',
-                category: 'Transport security',
-                description: 'Visitors who type the address or follow an old http:// link stay on an unencrypted connection, unless HSTS already told their browser otherwise.',
-                evidence: `GET http://${host}/ returned HTTP ${p.statusCode}${location ? ` with Location: ${location}` : ''}.`,
-                remediation: 'Answer every request on port 80 with a 301 or 308 redirect to the same path over https://.',
-                target: `http://${host}/`,
-              },
-        });
-      }
     }
 
     // Headers on the final page
@@ -647,35 +468,6 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
       });
     }
 
-    // CORS
-    if (corsRes.ok) {
-      const acao = header(corsRes.v.headers, 'access-control-allow-origin');
-      const acac = header(corsRes.v.headers, 'access-control-allow-credentials');
-      const reflects = acao === 'https://garda-cors-check.invalid';
-      const withCredentials = reflects && acac?.trim().toLowerCase() === 'true';
-      rec.check({
-        parent: corsStep,
-        name: withCredentials ? 'Reflects any Origin and allows credentials' : reflects ? 'Reflects any Origin, without credentials' : 'Does not trust an unknown Origin',
-        category: 'CORS',
-        target: target.url.href,
-        status: withCredentials ? 'failed' : 'passed',
-        note: reflects && !withCredentials ? 'Other sites can read public responses only.' : undefined,
-        finding: withCredentials
-          ? {
-              title: `${host} lets any website read responses with the visitor's cookies`,
-              severity: 'high',
-              category: 'CORS',
-              description: 'The server echoes whatever Origin it is sent and allows credentials, so any site a visitor opens can read their signed-in data from this host.',
-              evidence: `Origin: https://garda-cors-check.invalid received Access-Control-Allow-Origin: ${acao} and Access-Control-Allow-Credentials: ${acac}.`,
-              remediation: 'Compare the Origin against an explicit list of your own origins and never echo an unknown one.',
-              target: target.url.href,
-            }
-          : undefined,
-      });
-    } else {
-      rec.check({ parent: corsStep, name: 'CORS', category: 'CORS', target: target.url.href, status: 'not-checked', note: corsRes.e.message });
-    }
-
     // Disclosure
     const poweredBy = header(h, 'x-powered-by');
     const server = header(h, 'server');
@@ -700,44 +492,283 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
         : undefined,
     });
 
-    // security.txt
-    if (secTxtRes.ok) {
-      const body = secTxtRes.v.body;
-      const ok = secTxtRes.v.statusCode === 200 && /^contact:/im.test(body) && !/<html/i.test(body);
-      const expires = /^expires:\s*(.+)$/im.exec(body)?.[1]?.trim();
-      const expired = ok && expires ? Date.parse(expires) < Date.now() : false;
-      rec.check({
-        parent: secTxtStep,
-        name: !ok ? 'No security.txt' : expired ? `security.txt expired on ${expires}` : 'security.txt names a security contact',
-        category: 'Disclosure policy',
-        target: `${target.url.origin}/.well-known/security.txt`,
-        status: ok && !expired ? 'passed' : 'failed',
-        finding:
-          ok && !expired
-            ? undefined
-            : {
-                title: expired ? `${host}'s security.txt has expired` : `${host} publishes no security.txt`,
-                severity: 'low',
-                category: 'Disclosure policy',
-                description: 'security.txt (RFC 9116) tells people who find a vulnerability where to report it.',
-                evidence: expired
-                  ? `Expires: ${expires}`
-                  : `GET /.well-known/security.txt returned HTTP ${secTxtRes.v.statusCode}${secTxtRes.v.statusCode === 200 ? ' without a Contact line' : ''}.`,
-                remediation: 'Publish /.well-known/security.txt with Contact and Expires lines.',
-                target: `${target.url.origin}/.well-known/security.txt`,
-                referenceUrl: 'https://www.rfc-editor.org/rfc/rfc9116',
+    await Promise.all([
+      (async () => {
+        if (!tlsStep || !tlsP) return;
+        const tlsRes = await tlsP;
+        alive();
+        // Only a failed modern handshake needs the legacy answer, to tell "offers only TLS 1.0 and 1.1" apart.
+        const legacyRes = !tlsRes.ok && legacyP ? await legacyP : null;
+        alive();
+        if (tlsStep && tlsRes) {
+          if (!tlsRes.ok && legacyRes?.ok) {
+            rec.check({
+              parent: tlsStep,
+              name: `Offers only ${legacyRes.v.protocol}`,
+              category: 'TLS protocol',
+              target: `${host}:443`,
+              status: 'failed',
+              finding: {
+                title: `${host} offers only ${legacyRes.v.protocol}`,
+                severity: 'high',
+                category: 'TLS protocol',
+                description: 'Current browsers refuse TLS 1.0 and 1.1, so most visitors cannot open the site at all, and the protocol has known weaknesses.',
+                evidence: `A modern handshake failed (${tlsRes.e.message}); one limited to TLS 1.0 and 1.1 completed with ${legacyRes.v.protocol} (${legacyRes.v.cipher}).`,
+                remediation: 'Enable TLS 1.2 and 1.3 and turn off older versions.',
+                target: `${host}:443`,
               },
-      });
-    } else {
-      rec.check({
-        parent: secTxtStep,
-        name: 'security.txt',
-        category: 'Disclosure policy',
-        target: `${target.url.origin}/.well-known/security.txt`,
-        status: 'not-checked',
-        note: secTxtRes.e.message,
-      });
-    }
+            });
+          } else if (!tlsRes.ok) {
+            rec.check({ parent: tlsStep, name: 'Certificate', category: 'TLS certificate', target: `${host}:443`, status: 'not-checked', note: tlsRes.e.message });
+          } else {
+            const t = tlsRes.v;
+            const chainProblem = t.chainError
+              ? (CHAIN_ERRORS[t.chainError] ?? { title: `is not trusted (${t.chainError})`, severity: 'high' as Severity, text: 'Browsers refuse the connection.' })
+              : null;
+            if (chainProblem) {
+              rec.check({
+                parent: tlsStep,
+                name: `Certificate ${chainProblem.title}`,
+                category: 'TLS certificate',
+                target: `${host}:443`,
+                status: 'failed',
+                finding: {
+                  title: `${host}'s certificate ${chainProblem.title}`,
+                  severity: chainProblem.severity,
+                  category: 'TLS certificate',
+                  description: chainProblem.text,
+                  evidence: `OpenSSL: ${t.chainError}. Subject ${t.subject ?? 'unknown'}, issuer ${t.issuer ?? 'unknown'}, valid to ${t.validTo ?? 'unknown'}.`,
+                  remediation: 'Install a certificate from a public authority for this name, served with its full intermediate chain, and automate renewal.',
+                  target: `${host}:443`,
+                },
+              });
+            } else {
+              rec.check({
+                parent: tlsStep,
+                name: `Certificate is trusted (issued by ${t.issuer ?? 'a public authority'})`,
+                category: 'TLS certificate',
+                target: `${host}:443`,
+                status: 'passed',
+              });
+            }
+            if (t.identityError) {
+              rec.check({
+                parent: tlsStep,
+                name: 'Certificate does not match the host name',
+                category: 'TLS certificate',
+                target: `${host}:443`,
+                status: 'failed',
+                finding: {
+                  title: `${host}'s certificate is for another name`,
+                  severity: 'high',
+                  category: 'TLS certificate',
+                  description: 'Browsers refuse a certificate that does not name the host they connected to.',
+                  evidence: t.identityError,
+                  remediation: `Issue a certificate whose subject alternative names include ${host}.`,
+                  target: `${host}:443`,
+                },
+              });
+            } else {
+              rec.check({ parent: tlsStep, name: `Certificate names ${host}`, category: 'TLS certificate', target: `${host}:443`, status: 'passed' });
+            }
+            if (t.daysLeft !== null && t.daysLeft >= 0 && t.daysLeft <= 14 && !chainProblem) {
+              rec.check({
+                parent: tlsStep,
+                name: `Certificate expires in ${t.daysLeft} days`,
+                category: 'TLS certificate',
+                target: `${host}:443`,
+                status: 'failed',
+                finding: {
+                  title: `${host}'s certificate expires in ${t.daysLeft} days`,
+                  severity: t.daysLeft <= 3 ? 'high' : 'medium',
+                  category: 'TLS certificate',
+                  description: 'When it expires, browsers block the site until a new certificate is installed.',
+                  evidence: `Valid to ${t.validTo}, issued by ${t.issuer ?? 'unknown'}.`,
+                  remediation: 'Renew it now and check that automatic renewal works.',
+                  target: `${host}:443`,
+                },
+              });
+            } else if (t.daysLeft !== null && t.daysLeft > 14) {
+              rec.check({ parent: tlsStep, name: `Certificate valid for ${t.daysLeft} more days`, category: 'TLS certificate', target: `${host}:443`, status: 'passed' });
+            }
+            const modern = t.protocol === 'TLSv1.3' || t.protocol === 'TLSv1.2';
+            rec.check({
+              parent: tlsStep,
+              name: modern ? `Negotiated ${t.protocol} (${t.cipher})` : `Negotiated ${t.protocol ?? 'an unknown protocol'}`,
+              category: 'TLS protocol',
+              target: `${host}:443`,
+              status: modern ? 'passed' : 'failed',
+              finding: modern
+                ? undefined
+                : {
+                    title: `${host} negotiates ${t.protocol} by default`,
+                    severity: 'high',
+                    category: 'TLS protocol',
+                    description: 'TLS 1.0 and 1.1 have known weaknesses and are refused by current browsers.',
+                    evidence: `A modern client was given ${t.protocol} with ${t.cipher}.`,
+                    remediation: 'Enable TLS 1.2 and 1.3 and turn off older versions.',
+                    target: `${host}:443`,
+                  },
+            });
+          }
+        }
+      })(),
+      (async () => {
+        if (!legacyStep || !legacyP) return;
+        const legacyRes = await legacyP;
+        alive();
+        // A legacy handshake that completed where the modern one failed is reported by the TLS check.
+        const tlsRes = legacyRes.ok && tlsP ? await tlsP : null;
+        alive();
+        if (legacyStep && legacyRes) {
+          if (legacyRes.ok && tlsRes && !tlsRes.ok) {
+            // Already reported above as "offers only".
+            rec.end(legacyStep, 'ok', { detail: `Completed with ${legacyRes.v.protocol}` });
+          } else if (legacyRes.ok) {
+            rec.end(legacyStep, 'ok', { detail: `Completed with ${legacyRes.v.protocol}` });
+            rec.check({
+              parent: legacyStep,
+              name: `Still accepts ${legacyRes.v.protocol}`,
+              category: 'TLS protocol',
+              target: `${host}:443`,
+              status: 'failed',
+              finding: {
+                title: `${host} still accepts ${legacyRes.v.protocol}`,
+                severity: 'medium',
+                category: 'TLS protocol',
+                description: 'Old clients, or an attacker forcing a downgrade, can still connect with a protocol version that has known weaknesses.',
+                evidence: `A handshake limited to TLS 1.0 and 1.1 completed with ${legacyRes.v.protocol} (${legacyRes.v.cipher}).`,
+                remediation: 'Set the minimum TLS version to 1.2.',
+                target: `${host}:443`,
+              },
+            });
+          } else if (/refused that TLS version|alert|handshake|closed the connection|no protocols|unsupported/i.test(legacyRes.e.message)) {
+            rec.end(legacyStep, 'ok', { detail: `Refused: ${legacyRes.e.message}` });
+            rec.check({ parent: legacyStep, name: 'Refuses TLS 1.0 and 1.1', category: 'TLS protocol', target: `${host}:443`, status: 'passed' });
+          } else {
+            rec.end(legacyStep, 'error', { detail: legacyRes.e.message });
+            rec.check({ parent: legacyStep, name: 'TLS 1.0 and 1.1', category: 'TLS protocol', target: `${host}:443`, status: 'not-checked', note: legacyRes.e.message });
+          }
+        }
+      })(),
+      (async () => {
+        if (!port80Step || !port80P) return;
+        const port80Res = await port80P;
+        alive();
+        if (port80Step && port80Res) {
+          if (!port80Res.ok) {
+            const closed = /refused|not reachable|timed out|No answer/i.test(port80Res.e.message);
+            rec.end(port80Step, closed ? 'ok' : 'error', { detail: port80Res.e.message });
+            rec.check({
+              parent: port80Step,
+              name: closed ? 'Port 80 is closed' : 'Port 80',
+              category: 'Transport security',
+              target: `http://${host}/`,
+              status: closed ? 'passed' : 'not-checked',
+              note: port80Res.e.message,
+            });
+          } else {
+            const p = port80Res.v;
+            rec.end(port80Step, 'ok', { detail: `HTTP ${p.statusCode}` });
+            const location = header(p.headers, 'location');
+            const toHttps = p.statusCode >= 300 && p.statusCode < 400 && Boolean(location?.startsWith('https://'));
+            rec.check({
+              parent: port80Step,
+              name: toHttps ? `Port 80 redirects to HTTPS (${p.statusCode})` : `Port 80 answers HTTP ${p.statusCode} without moving to HTTPS`,
+              category: 'Transport security',
+              target: `http://${host}/`,
+              status: toHttps ? 'passed' : 'failed',
+              finding: toHttps
+                ? undefined
+                : {
+                    title: `http://${host}/ does not redirect to HTTPS`,
+                    severity: 'medium',
+                    category: 'Transport security',
+                    description: 'Visitors who type the address or follow an old http:// link stay on an unencrypted connection, unless HSTS already told their browser otherwise.',
+                    evidence: `GET http://${host}/ returned HTTP ${p.statusCode}${location ? ` with Location: ${location}` : ''}.`,
+                    remediation: 'Answer every request on port 80 with a 301 or 308 redirect to the same path over https://.',
+                    target: `http://${host}/`,
+                  },
+            });
+          }
+        }
+      })(),
+      (async () => {
+        const corsRes = await corsP;
+        alive();
+        // CORS
+        if (corsRes.ok) {
+          const acao = header(corsRes.v.headers, 'access-control-allow-origin');
+          const acac = header(corsRes.v.headers, 'access-control-allow-credentials');
+          const reflects = acao === 'https://garda-cors-check.invalid';
+          const withCredentials = reflects && acac?.trim().toLowerCase() === 'true';
+          rec.check({
+            parent: corsStep,
+            name: withCredentials ? 'Reflects any Origin and allows credentials' : reflects ? 'Reflects any Origin, without credentials' : 'Does not trust an unknown Origin',
+            category: 'CORS',
+            target: target.url.href,
+            status: withCredentials ? 'failed' : 'passed',
+            note: reflects && !withCredentials ? 'Other sites can read public responses only.' : undefined,
+            finding: withCredentials
+              ? {
+                  title: `${host} lets any website read responses with the visitor's cookies`,
+                  severity: 'high',
+                  category: 'CORS',
+                  description: 'The server echoes whatever Origin it is sent and allows credentials, so any site a visitor opens can read their signed-in data from this host.',
+                  evidence: `Origin: https://garda-cors-check.invalid received Access-Control-Allow-Origin: ${acao} and Access-Control-Allow-Credentials: ${acac}.`,
+                  remediation: 'Compare the Origin against an explicit list of your own origins and never echo an unknown one.',
+                  target: target.url.href,
+                }
+              : undefined,
+          });
+        } else {
+          rec.check({ parent: corsStep, name: 'CORS', category: 'CORS', target: target.url.href, status: 'not-checked', note: corsRes.e.message });
+        }
+      })(),
+      (async () => {
+        const secTxtRes = await secTxtP;
+        alive();
+        // security.txt
+        if (secTxtRes.ok) {
+          const body = secTxtRes.v.body;
+          const ok = secTxtRes.v.statusCode === 200 && /^contact:/im.test(body) && !/<html/i.test(body);
+          const expires = /^expires:\s*(.+)$/im.exec(body)?.[1]?.trim();
+          const expired = ok && expires ? Date.parse(expires) < Date.now() : false;
+          rec.check({
+            parent: secTxtStep,
+            name: !ok ? 'No security.txt' : expired ? `security.txt expired on ${expires}` : 'security.txt names a security contact',
+            category: 'Disclosure policy',
+            target: `${target.url.origin}/.well-known/security.txt`,
+            status: ok && !expired ? 'passed' : 'failed',
+            finding:
+              ok && !expired
+                ? undefined
+                : {
+                    title: expired ? `${host}'s security.txt has expired` : `${host} publishes no security.txt`,
+                    severity: 'low',
+                    category: 'Disclosure policy',
+                    description: 'security.txt (RFC 9116) tells people who find a vulnerability where to report it.',
+                    evidence: expired
+                      ? `Expires: ${expires}`
+                      : `GET /.well-known/security.txt returned HTTP ${secTxtRes.v.statusCode}${secTxtRes.v.statusCode === 200 ? ' without a Contact line' : ''}.`,
+                    remediation: 'Publish /.well-known/security.txt with Contact and Expires lines.',
+                    target: `${target.url.origin}/.well-known/security.txt`,
+                    referenceUrl: 'https://www.rfc-editor.org/rfc/rfc9116',
+                  },
+          });
+        } else {
+          rec.check({
+            parent: secTxtStep,
+            name: 'security.txt',
+            category: 'Disclosure policy',
+            target: `${target.url.origin}/.well-known/security.txt`,
+            status: 'not-checked',
+            note: secTxtRes.e.message,
+          });
+        }
+      })(),
+    ]);
+    alive();
 
     rec.setMeta({ description: `Scanned ${target.url.href} at ${target.addresses.join(', ')} from this server.` });
     rec.end(root, 'ok');

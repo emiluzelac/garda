@@ -12,6 +12,8 @@ interface DrawerProps {
   scan: ScanRecord | null;
   layout: Layout | null;
   target: DrawerTarget | null;
+  /** Beside the trace on a wide screen: not modal, below the top bar. */
+  docked: boolean;
   onClose: () => void;
 }
 
@@ -200,10 +202,13 @@ function StepBody({ scan, layout, step, titleId }: { scan: ScanRecord; layout: L
 }
 
 /**
- * Finding and step details in a native modal dialog that slides in from the right (a sheet from
- * the bottom on phones). Escape, the close button and a click outside all close it.
+ * Finding and step details in a native dialog that slides in from the right (a sheet from the
+ * bottom on phones). Beside the trace on wide screens it is docked and not modal: the trace stays
+ * in view with the finding's path lit, and clicking another node there changes what it shows.
+ * Elsewhere it is modal. Escape and the close button close it either way; a click outside closes
+ * the modal one.
  */
-export function Drawer({ scan, layout, target, onClose }: DrawerProps) {
+export function Drawer({ scan, layout, target, docked, onClose }: DrawerProps) {
   const ref = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
   const finding = target?.kind === 'finding' ? scan?.findings.find((f) => f.id === target.id) : undefined;
@@ -213,14 +218,29 @@ export function Drawer({ scan, layout, target, onClose }: DrawerProps) {
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) d.showModal();
+    if (open && !d.open) {
+      if (docked) d.show();
+      else d.showModal();
+    }
     if (!open && d.open) d.close();
-  }, [open]);
+  }, [open, docked]);
+
+  // A docked dialog is not modal, so Escape is ours to handle; a modal dialog on top keeps it.
+  useEffect(() => {
+    if (!open || !docked) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog:modal')) return;
+      e.preventDefault();
+      ref.current?.close();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open, docked]);
 
   // closedby="any" does this where supported; the inner wrapper fills the dialog, so a click
   // that lands on the dialog itself came from the backdrop.
   const onBackdrop = (e: MouseEvent<HTMLDialogElement>) => {
-    if (e.target === e.currentTarget) e.currentTarget.close();
+    if (!docked && e.target === e.currentTarget) e.currentTarget.close();
   };
 
   return (
@@ -229,9 +249,10 @@ export function Drawer({ scan, layout, target, onClose }: DrawerProps) {
       className="g-drawer"
       aria-labelledby={titleId}
       data-sev={finding?.severity}
+      data-docked={docked || undefined}
       onClose={onClose}
       onClick={onBackdrop}
-      {...({ closedby: 'any' } as Record<string, string>)}
+      {...({ closedby: docked ? 'closerequest' : 'any' } as Record<string, string>)}
     >
       <div className="g-drawer-in">
         <CloseButton autoFocus />

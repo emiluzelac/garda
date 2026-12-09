@@ -239,12 +239,17 @@ export class Store {
 
   /** Package versions from the newest scans that recorded any, for the advisory feed. */
   async inventory(limitScans = 50): Promise<InventoryEntry[]> {
+    return (await this.inventoryByScan(limitScans)).flat();
+  }
+
+  /** The same, one list per scan. */
+  async inventoryByScan(limitScans = 50): Promise<InventoryEntry[][]> {
     const ids = (await this.loadIndex())
       .filter((e) => e.hasInventory && e.status === 'finished')
       .slice(0, limitScans)
       .map((e) => e.id);
-    const out: InventoryEntry[] = [];
-    for (const id of ids) out.push(...((await this.getScan(id))?.inventory ?? []));
+    const out: InventoryEntry[][] = [];
+    for (const id of ids) out.push((await this.getScan(id))?.inventory ?? []);
     return out;
   }
 }

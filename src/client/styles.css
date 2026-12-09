@@ -1771,6 +1771,17 @@ code.g-code {
 .g-drawer[data-sev='medium'] {
   border-left-color: var(--g-watch);
 }
+/* Beside the trace on wide screens: not modal, below the top bar, over the rail. */
+.g-drawer[data-docked] {
+  position: fixed;
+  inset: 64px 0 0 auto;
+  z-index: 20;
+  height: auto;
+  max-height: none;
+  width: min(480px, 44vw);
+  margin: 0;
+  border-top: 1px solid var(--g-line-2);
+}
 @media (prefers-reduced-motion: no-preference) {
   .g-drawer[open] {
     animation: g-slide 0.22s ease-out;
@@ -2223,8 +2234,28 @@ code.g-code {
   fill: var(--c);
 }
 @media (prefers-reduced-motion: no-preference) {
+  /* Quick to appear, slow to go: when the scan ends, the line fades out as the list settles. */
   .g-connector {
-    transition: opacity 0.25s ease;
+    transition: opacity 0.6s ease;
+  }
+  .g-connector[data-on='true'] {
+    transition-duration: 0.15s;
+  }
+}
+
+/* When the replay ends, each card moves to its place in the worst-first list. */
+[data-findings-list][data-settling] > li {
+  view-transition-name: match-element;
+}
+::view-transition-group(*) {
+  animation-duration: 0.36s;
+  animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none;
   }
 }
 

@@ -1,5 +1,5 @@
 import { PauseLinear, PlayLinear, RestartLinear } from '@emiluzelac/icona';
-import { type CSSProperties, memo, useMemo, useState } from 'react';
+import { type CSSProperties, memo, useEffect, useMemo, useRef, useState } from 'react';
 import { type Finding, type ScanRecord, SEVERITIES, type Severity } from '../../core/types.ts';
 import type { Playback } from '../hooks.ts';
 import { SEVERITY_WORD, SeverityBadge, SeverityIcon, type State } from '../icons.tsx';
@@ -85,11 +85,15 @@ export const FindingsPanel = memo(function FindingsPanel({
   focusId,
   stepLabel,
   onOpen,
+  onHover,
+  order,
 }: {
-  /** Findings up to the playhead, worst first. */
+  /** Findings up to the playhead, in `order`. */
   findings: Finding[];
   /** All findings in the scan. */
   total: number;
+  /** Newest first while the scan plays out, worst first once it has ended. */
+  order: 'found' | 'worst';
   /** True when the rail is a viewport-high pane that scrolls on its own. */
   panes: boolean;
   selectedId: string | null;
@@ -97,8 +101,20 @@ export const FindingsPanel = memo(function FindingsPanel({
   focusId: string | null;
   stepLabel: (stepId: string) => string | null;
   onOpen: (f: Finding) => void;
+  /** The step behind the card under the pointer or focus, or null when there is none. */
+  onHover: (stepId: string | null) => void;
 }) {
   const [filter, setFilter] = useState<Severity | null>(null);
+  // Said once when the replay ends and the list becomes the report, not on every finding.
+  const [announce, setAnnounce] = useState('');
+  const firstOrder = useRef(true);
+  useEffect(() => {
+    if (firstOrder.current) {
+      firstOrder.current = false;
+      return;
+    }
+    setAnnounce(order === 'worst' ? 'The replay has ended. Findings are listed worst first.' : 'Findings are listed newest first while the replay runs.');
+  }, [order]);
   const [shown, setShown] = useState(PAGE);
   const counts = useMemo(() => {
     const c: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
@@ -117,7 +133,13 @@ export const FindingsPanel = memo(function FindingsPanel({
         <h2 id="g-findings-h" className="g-ptitle">
           Findings
         </h2>
-        <span className="g-role">{findings.length < total ? `${findings.length} of ${total} so far` : `${total} in this scan`}</span>
+        <span className="g-role">
+          {findings.length < total ? `${findings.length} of ${total} so far` : `${total} in this scan`}
+          {findings.length > 1 && <span className="g-dim"> · {order === 'found' ? 'newest first' : 'worst first'}</span>}
+        </span>
+        <span className="g-sr" role="status">
+          {announce}
+        </span>
       </header>
       <div className="g-filters" role="group" aria-label="Filter findings by severity">
         <button type="button" className="g-chip" aria-pressed={filter === null} onClick={() => setFilter(null)}>
@@ -144,17 +166,21 @@ export const FindingsPanel = memo(function FindingsPanel({
         {list.length === 0 ? (
           <p className="g-note">{total === 0 ? 'Nothing found. Every check that ran is in the trace.' : 'None yet at this point in the replay.'}</p>
         ) : (
-          <ul className="g-list">
+          <ul className="g-list" data-findings-list="" onMouseLeave={() => onHover(null)}>
             {visible.map((f) => (
               <li key={f.id}>
                 <button
                   type="button"
                   className="g-row"
                   data-finding={f.id}
+                  data-step={f.stepId}
                   data-sev={f.severity}
                   data-focus={focusId === f.id || undefined}
                   aria-current={selectedId === f.id ? 'true' : undefined}
                   onClick={() => onOpen(f)}
+                  onMouseEnter={() => onHover(f.stepId)}
+                  onFocus={() => onHover(f.stepId)}
+                  onBlur={() => onHover(null)}
                 >
                   <span className="g-row-t">
                     <Rich text={f.title} />

@@ -23,6 +23,13 @@ export interface Layout {
 
 const SEVERITY_RANK: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
+const recorded = (id: string) => Number(/\d+$/.exec(id)?.[0] ?? 0);
+
+/** Newest first: the order findings arrive in while a scan plays out. Ties go worst first, then the later recorded. */
+export function foundOrder(a: Finding, b: Finding): number {
+  return b.atMs - a.atMs || SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || recorded(b.id) - recorded(a.id);
+}
+
 export function worstSeverity(findings: Finding[]): Severity | null {
   let best: Severity | null = null;
   for (const f of findings) if (!best || SEVERITY_RANK[f.severity] < SEVERITY_RANK[best]) best = f.severity;

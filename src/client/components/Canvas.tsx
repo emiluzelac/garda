@@ -15,6 +15,8 @@ interface CanvasProps {
   onSelectStep: (stepId: string) => void;
   /** The finding the rail is pointing at: its step glows and its position is reported each frame. */
   focusStepId?: string | null;
+  /** A step lit from outside the picture (a finding card under the pointer): its path from the scope lights up. */
+  hoverStepId?: string | null;
   /** Where the focused step is on the page now, in client pixels; null when it is out of sight. */
   onFocusPoint?: (point: { x: number; y: number } | null) => void;
 }
@@ -67,7 +69,7 @@ function seed(id: string): number {
   return ((h >>> 0) % 1000) / 1000;
 }
 
-export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedStepId, onSelectStep, focusStepId = null, onFocusPoint }: CanvasProps) {
+export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedStepId, onSelectStep, focusStepId = null, hoverStepId = null, onFocusPoint }: CanvasProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [size, setSize] = useState({ width: 900, height: 560 });
@@ -125,7 +127,7 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
 
   // Lineage of the hovered or selected step: its ancestors and its direct children.
   const lineage = useMemo(() => {
-    const id = hover?.id ?? selectedStepId;
+    const id = hover?.id ?? hoverStepId ?? selectedStepId;
     if (!id || !layout.byId.has(id)) return null;
     const set = new Set<string>([id]);
     let cur = layout.byId.get(id)?.step.parentId ?? null;
@@ -135,7 +137,7 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
     }
     for (const c of layout.children.get(id) ?? []) set.add(c);
     return set;
-  }, [hover?.id, selectedStepId, layout]);
+  }, [hover?.id, hoverStepId, selectedStepId, layout]);
   const lineageRef = useRef(lineage);
   lineageRef.current = lineage;
 
@@ -310,7 +312,9 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
         const st = n.step;
         const running = st.endMs === null || st.endMs > ph;
         const isSel = st.id === sel || st.id === hoverId;
-        const dim = dimAll && !highlighted(n) && !isSel;
+        const focused = st.id === focusId;
+        // The finding the line leaves from is never dimmed, whatever else is lit.
+        const dim = dimAll && !highlighted(n) && !isSel && !focused;
         ctx.globalAlpha = dim ? 0.12 : 1;
         const born = age(`b:${st.id}`, st.startMs);
         if (born < BIRTH_MS && !dim) {
@@ -320,7 +324,6 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
           ctx.arc(p.x, p.y, 3 + (1 - b) * 14, 0, Math.PI * 2);
           ctx.fill();
         }
-        const focused = st.id === focusId;
         const shownFindings = n.findings.filter((f) => f.atMs <= ph);
         const sev = worstSeverity(shownFindings);
 
@@ -348,8 +351,9 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
           }
           const r = (isSel || focused ? 8 : 6.4) * k;
           ctx.fillStyle = color;
-          ctx.strokeStyle = '#07060c';
-          ctx.lineWidth = 1.4;
+          // The newest finding is outlined in white, so the eye finds it among the rest.
+          ctx.strokeStyle = focused ? '#ffffff' : '#07060c';
+          ctx.lineWidth = focused ? 1.8 : 1.4;
           ctx.beginPath();
           ctx.moveTo(p.x, p.y - r);
           ctx.lineTo(p.x + r, p.y);

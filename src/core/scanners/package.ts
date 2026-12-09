@@ -69,52 +69,60 @@ export async function scanPackage(input: PackageScanInput): Promise<ScanRecord> 
 
     const affectingStep = rec.step({ parent: resolveParent, stage: 2, kind: 'api', label: `Advisories affecting ${v}`, target: 'api.osv.dev/v1/query' });
     const historyStep = rec.step({ parent: resolveParent, stage: 2, kind: 'api', label: `Every advisory on record for ${name}`, target: 'api.osv.dev/v1/query' });
+    // Each query's checks are made as soon as its own answer arrives: the advisories that affect
+    // this version first, then the passed checks for the rest of the history, which needs both.
+    const affectingP = rec.track(affectingStep, osvQuery(ecosystem, name, v, rec.signal));
+    const historyP = rec.track(historyStep, osvQuery(ecosystem, name, null, rec.signal));
+    const byPublished = (a: OsvVuln, b: OsvVuln) => (b.published ?? '').localeCompare(a.published ?? '');
     const [affecting, history] = await Promise.all([
-      rec.track(affectingStep, osvQuery(ecosystem, name, v, rec.signal)),
-      rec.track(historyStep, osvQuery(ecosystem, name, null, rec.signal)),
+      affectingP.then((found) => {
+        for (const vuln of [...found].sort(byPublished)) {
+          const alias = preferredAlias(vuln);
+          const fixed = fixedVersions(vuln, ecosystem, name);
+          const rated = rateAdvisory({ label: vuln.database_specific?.severity, vectors: vuln.severity });
+          const summary = vuln.summary?.trim() || (vuln.details ?? '').split('\n')[0].trim() || `A known vulnerability in ${name}.`;
+          rec.check({
+            parent: affectingStep,
+            name: `${name}@${v} is affected by ${alias}`,
+            category: `${ecosystem} package`,
+            target: `${name}@${v}`,
+            status: 'failed',
+            finding: {
+              title: `${alias}: ${summary.length > 140 ? `${summary.slice(0, 139)}…` : summary}`,
+              severity: rated.severity,
+              category: `${ecosystem} package`,
+              description: (vuln.details || summary).slice(0, 900),
+              evidence: `OSV.dev lists ${name}@${v} as affected by ${vuln.id}${alias !== vuln.id ? ` (${alias})` : ''}. Severity: ${rated.basis}.`,
+              remediation: fixed.length
+                ? `Upgrade ${name} to ${fixed.slice(0, 3).join(' or ')} or later.`
+                : `No fixed version is published for ${alias}. Read the advisory for workarounds, or replace the package.`,
+              target: `${name}@${v}`,
+              referenceId: alias,
+              referenceUrl: advisoryUrl(vuln),
+              cvss: rated.cvss,
+            },
+          });
+        }
+        return found;
+      }),
+      historyP,
     ]);
     const affectingIds = new Set(affecting.map((a) => a.id));
     const byId = new Map<string, OsvVuln>(history.map((h) => [h.id, h]));
     for (const a of affecting) byId.set(a.id, a);
 
-    const ordered = [...byId.values()].sort((a, b) => (b.published ?? '').localeCompare(a.published ?? ''));
+    const ordered = [...byId.values()].sort(byPublished);
     for (const vuln of ordered) {
-      const alias = preferredAlias(vuln);
+      if (affectingIds.has(vuln.id)) continue;
       const fixed = fixedVersions(vuln, ecosystem, name);
-      if (affectingIds.has(vuln.id)) {
-        const rated = rateAdvisory({ label: vuln.database_specific?.severity, vectors: vuln.severity });
-        const summary = vuln.summary?.trim() || (vuln.details ?? '').split('\n')[0].trim() || `A known vulnerability in ${name}.`;
-        rec.check({
-          parent: affectingStep,
-          name: `${name}@${v} is affected by ${alias}`,
-          category: `${ecosystem} package`,
-          target: `${name}@${v}`,
-          status: 'failed',
-          finding: {
-            title: `${alias}: ${summary.length > 140 ? `${summary.slice(0, 139)}…` : summary}`,
-            severity: rated.severity,
-            category: `${ecosystem} package`,
-            description: (vuln.details || summary).slice(0, 900),
-            evidence: `OSV.dev lists ${name}@${v} as affected by ${vuln.id}${alias !== vuln.id ? ` (${alias})` : ''}. Severity: ${rated.basis}.`,
-            remediation: fixed.length
-              ? `Upgrade ${name} to ${fixed.slice(0, 3).join(' or ')} or later.`
-              : `No fixed version is published for ${alias}. Read the advisory for workarounds, or replace the package.`,
-            target: `${name}@${v}`,
-            referenceId: alias,
-            referenceUrl: advisoryUrl(vuln),
-            cvss: rated.cvss,
-          },
-        });
-      } else {
-        rec.check({
-          parent: historyStep,
-          name: `${alias} does not affect ${v}`,
-          category: `${ecosystem} package`,
-          target: `${name}@${v}`,
-          status: 'passed',
-          note: fixed.length ? `Fixed in ${fixed.slice(0, 3).join(', ')}.` : 'It affects other versions only.',
-        });
-      }
+      rec.check({
+        parent: historyStep,
+        name: `${preferredAlias(vuln)} does not affect ${v}`,
+        category: `${ecosystem} package`,
+        target: `${name}@${v}`,
+        status: 'passed',
+        note: fixed.length ? `Fixed in ${fixed.slice(0, 3).join(', ')}.` : 'It affects other versions only.',
+      });
     }
     if (ordered.length === 0) {
       rec.check({
