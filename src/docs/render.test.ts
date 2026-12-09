@@ -134,7 +134,16 @@ test('a one-row table is shown as key-fact tiles', () => {
   assert.match(doc.html, /<dl class="d-facts"><div class="d-fact"><dt>Runs in<\/dt><dd>Browser or server<\/dd><\/div>/);
   assert.doesNotMatch(doc.html, /<table/);
   const long = render('# T\n\n| Runs in | Address |\n| --- | --- |\n| Server | `/lockfile/package-lock.json` |\n');
-  assert.match(long.html, /<code>\/lockfile<wbr>\/package-lock\.json<\/code>/, 'a long address may wrap before a slash, not before the first one');
+  assert.match(
+    long.html,
+    /<code><span class="d-nb">\/lockfile<\/span><wbr><span class="d-nb">\/package-lock\.json<\/span><\/code>/,
+    'a long address may wrap before a slash, not before the first one, and not at a hyphen'
+  );
+  const short = render('# T\n\n| Runs in | Address |\n| --- | --- |\n| Server | `/web/example.com` and `GITHUB_TOKEN` |\n');
+  assert.match(
+    short.html,
+    /<code><span class="d-nb">\/web<\/span><wbr><span class="d-nb">\/example\.com<\/span><\/code> and <code><span class="d-nb">GITHUB_TOKEN<\/span><\/code>/
+  );
 });
 
 test('GitHub alert quotes become callouts; plain quotes stay quotes', () => {

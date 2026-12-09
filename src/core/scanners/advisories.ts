@@ -311,7 +311,8 @@ function compareVersions(ecosystem: Ecosystem, a: string, b: string): number | n
 function dedupeInventory(entries: InventoryEntry[]): InventoryEntry[] {
   const seen = new Map<string, InventoryEntry>();
   for (const e of entries) {
-    const key = `${e.ecosystem}|${e.name}|${e.version}`;
+    // Matching ignores the case of names, so counting does too.
+    const key = `${e.ecosystem}|${e.name.toLowerCase()}|${e.version}`;
     const prev = seen.get(key);
     if (!prev || (prev.basis !== 'exact' && e.basis === 'exact')) seen.set(key, e);
   }

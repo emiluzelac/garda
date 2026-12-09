@@ -91,8 +91,12 @@ const RESULT_WORDS: Record<string, keyof ContentIcons> = {
 };
 
 /** A tile is narrow: an address in it may wrap after a slash, never inside a word. */
+// A path in a fact tile may wrap before a slash (not the first) and nowhere else, not even at a hyphen.
 function breakAtSlashes(html: string): string {
-  return html.replace(/<code>([^<]*)<\/code>/g, (_, code: string) => `<code>${code.replace(/(.)\//g, '$1<wbr>/')}</code>`);
+  return html.replace(/<code>([^<]*)<\/code>/g, (_, code: string) => {
+    const parts = code.split(/(?<=.)(?=\/)/);
+    return `<code>${parts.map((p) => `<span class="d-nb">${p}</span>`).join('<wbr>')}</code>`;
+  });
 }
 
 function badge(word: string, icons: ContentIcons): string {

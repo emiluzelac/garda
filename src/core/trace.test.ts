@@ -311,6 +311,8 @@ test('fail() keeps what was recorded, closes open steps as error, and stores the
     ['ok', 'error']
   );
   assert.equal(failed.steps[1].endMs, 9);
+  assert.equal(failed.steps[1].detail, 'connection reset', 'a step cut short says why');
+  assert.equal(failed.steps[0].detail ?? '', '', 'a finished step keeps its own detail');
 });
 
 test('snapshot() returns copies the caller cannot use to change the recorder', () => {

@@ -276,6 +276,8 @@ export class ScanRecorder {
         if (step.endMs === null) {
           step.endMs = endAt;
           step.status = status === 'failed' ? 'error' : 'skipped';
+          // A step cut short by the scan's failure says why, unless it already says something.
+          if (status === 'failed' && error && !step.detail) step.detail = error;
         }
       }
       this.record.durationMs = endAt;

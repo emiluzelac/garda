@@ -476,6 +476,9 @@ body.d {
   overflow-wrap: normal;
   white-space: normal;
 }
+.d-fact .d-nb {
+  white-space: nowrap;
+}
 .d-table td[data-result] .g-badge {
   vertical-align: 1px;
 }
