@@ -350,8 +350,9 @@ button in the trace's header, and bring it back with **New scan → Import**.
 **"That scan is not here"**, with "It may have been deleted, or it was saved on another Garda
 server." Garda could not load the scan it was asked for: it was deleted, from another tab or
 browser for example, or its file is missing from the server's data directory. A self-hosted server
-keeps 1,000 scans and deletes the one that started longest ago as new ones are saved. A deleted
-scan is gone for everyone who uses that server, unless you restore a backup.
+keeps 1,000 scans: past that, it deletes earlier runs of things scanned more than once first, then
+the scans that reached it first ([Self-hosting](self-hosting.md) has the order). A deleted scan is
+gone for everyone who uses that server, unless you restore a backup.
 
 **"Scans could not be loaded"**, with "IndexedDB is not available, so this browser cannot keep
 scans. A private window or a strict privacy setting can block it." The browser build has no

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { sanitizeScanRecord } from '../core/events.ts';
+import { addressKey, runOrder } from '../core/routes.ts';
 import { type AgentTokenSummary, type InventoryEntry, type ScanRecord, type ScanSummary, summarizeScan } from '../core/types.ts';
 
 /**
@@ -26,6 +27,33 @@ interface Workspace {
 
 interface IndexEntry extends ScanSummary {
   hasInventory: boolean;
+  /** When the scan reached this server; an import arrives when it is imported. Older indexes lack it. */
+  savedAt?: string;
+}
+
+/** How old a scan is to this server: from its arrival, or its start when that was never recorded. */
+const arrival = (e: IndexEntry) => e.savedAt ?? e.startedAt;
+
+/**
+ * The scans to delete to get back to `max`: earlier runs of something scanned more than once go
+ * first, the latest scan of each address only when there are no earlier runs left, and within each
+ * group the one that arrived first. Never `keep`, the scan just saved.
+ */
+export function pruneOrder(entries: IndexEntry[], max: number, keep: string): string[] {
+  const excess = entries.length - max;
+  if (excess <= 0) return [];
+  const latest = new Map<string, IndexEntry>();
+  for (const e of entries) {
+    const key = addressKey(e);
+    const seen = latest.get(key);
+    if (!seen || runOrder(seen, e) < 0) latest.set(key, e);
+  }
+  const isLatest = (e: IndexEntry) => latest.get(addressKey(e)) === e;
+  return entries
+    .filter((e) => e.id !== keep)
+    .sort((a, b) => Number(isLatest(a)) - Number(isLatest(b)) || arrival(a).localeCompare(arrival(b)) || a.id.localeCompare(b.id))
+    .slice(0, excess)
+    .map((e) => e.id);
 }
 
 const MAX_SCANS = 1000;
@@ -46,6 +74,8 @@ export class Store {
   private index: IndexEntry[] | null = null;
   private workspace: Workspace | null = null;
   private chain: Promise<unknown> = Promise.resolve();
+  /** The last arrival time given out, so two scans saved in one millisecond still arrive in order. */
+  private lastArrival = 0;
 
   constructor(
     readonly dataDir: string,
@@ -202,8 +232,11 @@ export class Store {
     for (const name of await fs.readdir(this.scansDir).catch(() => [] as string[])) {
       if (!name.endsWith('.json')) continue;
       try {
-        const scan = sanitizeScanRecord(JSON.parse(await fs.readFile(path.join(this.scansDir, name), 'utf8')));
-        entries.push({ ...summarizeScan(scan), hasInventory: Boolean(scan.inventory?.length) });
+        const file = path.join(this.scansDir, name);
+        const scan = sanitizeScanRecord(JSON.parse(await fs.readFile(file, 'utf8')));
+        // The file's last write is the best record of when the scan arrived.
+        const savedAt = (await fs.stat(file)).mtime.toISOString();
+        entries.push({ ...summarizeScan(scan), hasInventory: Boolean(scan.inventory?.length), savedAt });
       } catch {
         // an unreadable file is left alone, not listed
       }
@@ -215,7 +248,7 @@ export class Store {
   }
 
   async listScans(): Promise<ScanSummary[]> {
-    return (await this.loadIndex()).map(({ hasInventory: _h, ...s }) => s);
+    return (await this.loadIndex()).map(({ hasInventory: _h, savedAt: _s, ...s }) => s);
   }
 
   async getScan(id: string): Promise<ScanRecord | null> {
@@ -230,20 +263,14 @@ export class Store {
     return this.locked(async () => {
       const index = await this.loadIndex();
       await this.writeAtomic(this.scanFile(scan.id), JSON.stringify(scan));
-      const entry: IndexEntry = { ...summarizeScan(scan), hasInventory: Boolean(scan.inventory?.length) };
+      // A scan saved again (renamed, or an agent's final record) keeps the time it first arrived.
+      this.lastArrival = Math.max(Date.now(), this.lastArrival + 1);
+      const savedAt = index.find((e) => e.id === scan.id)?.savedAt ?? new Date(this.lastArrival).toISOString();
+      const entry: IndexEntry = { ...summarizeScan(scan), hasInventory: Boolean(scan.inventory?.length), savedAt };
       let next = [entry, ...index.filter((e) => e.id !== scan.id)].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-      // The oldest scans go, but never the one just saved: an imported scan can be older than all the others.
-      const excess = next.length - this.maxScans;
-      if (excess > 0) {
-        const pruned = new Set(
-          next
-            .filter((e) => e.id !== scan.id)
-            .slice(-excess)
-            .map((e) => e.id)
-        );
-        for (const id of pruned) await fs.rm(this.scanFile(id), { force: true });
-        next = next.filter((e) => !pruned.has(e.id));
-      }
+      const pruned = new Set(pruneOrder(next, this.maxScans, scan.id));
+      for (const id of pruned) await fs.rm(this.scanFile(id), { force: true });
+      if (pruned.size) next = next.filter((e) => !pruned.has(e.id));
       this.index = next;
       await this.writeAtomic(path.join(this.dataDir, 'index.json'), JSON.stringify(next));
       return summarizeScan(scan);

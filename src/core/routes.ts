@@ -83,9 +83,19 @@ export function scanPath(s: Pick<ScanSummary, 'sourceType' | 'sourceTarget' | 't
 
 const same = (a: string, b: string) => decodePath(a).toLowerCase() === decodePath(b).toLowerCase();
 
+/** What scans of the same thing share: their address, compared without case or encoding. */
+export function addressKey(s: Pick<ScanSummary, 'sourceType' | 'sourceTarget' | 'title'>): string {
+  return decodePath(scanPath(s)).toLowerCase();
+}
+
+/** The order of the runs at one address, oldest first; the last is the one the bare address shows. */
+export function runOrder(a: Pick<ScanSummary, 'startedAt' | 'id'>, b: Pick<ScanSummary, 'startedAt' | 'id'>): number {
+  return a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id);
+}
+
 /** Every scan of the same thing, oldest first. */
 function runsOf(path: string, all: ScanSummary[]): ScanSummary[] {
-  return all.filter((s) => same(scanPath(s), path)).sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id));
+  return all.filter((s) => same(scanPath(s), path)).sort(runOrder);
 }
 
 /** The full address of a scan: its path, and ?run=N when a newer scan of the same thing exists. */

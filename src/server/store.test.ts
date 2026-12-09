@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isScanId, LimitError, sha256, Store } from './store.ts';
+import { isScanId, LimitError, pruneOrder, sha256, Store } from './store.ts';
 import type { ScanRecord } from '../core/types.ts';
 
 /** A fresh, initialized store in its own temporary directory, removed when the test ends. */
@@ -143,6 +143,69 @@ test('past the limit the oldest scans are removed, but never the one just saved'
   );
   assert.ok(await store.getScan('dep-import01'));
   assert.equal(await store.getScan('dep-keep0002'), null);
+});
+
+const dns = (id: string, startedAt: string, domain: string) => scan(id, startedAt, { sourceType: 'dns', sourceTarget: domain, title: domain });
+
+test('past the limit, an earlier run of something scanned twice goes before the only scan of anything', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'garda-store-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new Store(dir, 3);
+  await store.init();
+  await store.saveScan(dns('dns-only0001', '2026-01-01T00:00:00.000Z', 'example.org'));
+  await store.saveScan(scan('dep-run00001', '2026-01-02T00:00:00.000Z'));
+  await store.saveScan(scan('dep-run00002', '2026-01-03T00:00:00.000Z'));
+  await store.saveScan(dns('dns-new00001', '2026-01-04T00:00:00.000Z', 'example.net'));
+  assert.deepEqual(
+    (await store.listScans()).map((s) => s.id),
+    ['dns-new00001', 'dep-run00002', 'dns-only0001'],
+    'the oldest scan stays: it is the only one of example.org'
+  );
+  assert.equal(await store.getScan('dep-run00001'), null);
+});
+
+test('past the limit, age counts from arrival, so a scan imported last is not the next to go', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'garda-store-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new Store(dir, 3);
+  await store.init();
+  await store.saveScan(dns('dns-first001', '2026-01-02T00:00:00.000Z', 'a.example'));
+  await store.saveScan(dns('dns-second01', '2026-01-03T00:00:00.000Z', 'b.example'));
+  await store.saveScan(dns('dns-third001', '2026-01-04T00:00:00.000Z', 'c.example'));
+  await store.saveScan(dns('dns-import01', '2025-06-01T00:00:00.000Z', 'd.example'));
+  await store.saveScan(dns('dns-fifth001', '2026-01-05T00:00:00.000Z', 'e.example'));
+  assert.deepEqual(
+    (await store.listScans()).map((s) => s.id),
+    ['dns-fifth001', 'dns-third001', 'dns-import01'],
+    'the first two to arrive went; the import, which ran earliest, arrived after them'
+  );
+});
+
+test('pruneOrder takes earlier runs first, then the first to arrive, and never the scan just saved', () => {
+  const e = (id: string, startedAt: string, target: string, savedAt?: string) => ({
+    id,
+    title: target,
+    sourceType: 'dns' as const,
+    sourceTarget: target,
+    ranOn: 'server' as const,
+    startedAt,
+    durationMs: 1,
+    status: 'finished' as const,
+    findingCounts: { critical: 0, high: 0, medium: 0, low: 0 },
+    checkCounts: { passed: 0, failed: 0, 'not-checked': 0 },
+    hasInventory: false,
+    savedAt,
+  });
+  const entries = [
+    e('dns-a-old001', '2026-01-01T00:00:00.000Z', 'A.example', '2026-02-01T00:00:00.000Z'),
+    e('dns-a-new001', '2026-01-05T00:00:00.000Z', 'a.example', '2026-01-10T00:00:00.000Z'),
+    e('dns-b-only01', '2026-01-02T00:00:00.000Z', 'b.example'),
+    e('dns-c-only01', '2026-01-03T00:00:00.000Z', 'c.example', '2026-03-01T00:00:00.000Z'),
+  ];
+  assert.deepEqual(pruneOrder(entries, 4, 'dns-c-only01'), [], 'nothing over the limit');
+  assert.deepEqual(pruneOrder(entries, 3, 'dns-c-only01'), ['dns-a-old001'], 'an earlier run of a.example (same address in any case) goes first');
+  assert.deepEqual(pruneOrder(entries, 2, 'dns-c-only01'), ['dns-a-old001', 'dns-b-only01'], 'then the first to arrive; an index without savedAt counts from the start');
+  assert.deepEqual(pruneOrder(entries, 1, 'dns-b-only01'), ['dns-a-old001', 'dns-a-new001', 'dns-c-only01']);
 });
 
 test('a missing index is rebuilt from the scan files, skipping unreadable ones', async (t) => {

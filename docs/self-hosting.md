@@ -166,9 +166,18 @@ Everything the server keeps is in one directory (`GARDA_DATA_DIR`):
 | `index.json`      | The scan list. Garda rebuilds it from `scans/` when it is missing                                                                                                                                                                        |
 
 Garda creates the directories with mode `0700` and the files with mode `0600`, and replaces a file
-by writing a new one and renaming it over the old, so a file is never half-written. It keeps 1,000
-scans. Saving one more deletes the scan that started longest ago, but never the one being saved:
-an old scan you import is kept, and is the first to go at the next save.
+by writing a new one and renaming it over the old, so a file is never half-written.
+
+It keeps 1,000 scans. Saving one more deletes one, never the scan being saved:
+
+1. First, an earlier run of something scanned more than once: the scan an address shows, its
+   newest run, stays as long as there are earlier runs to delete.
+2. Only when nothing has been scanned twice, the latest scan of something.
+
+Within each, the scan that reached the server first goes first. A scan counts from when it reached
+the server, not from when it ran, so an old scan you import counts as new. In an index written
+before Garda recorded arrivals, a scan counts from when it ran; an index rebuilt from `scans/`
+takes each file's last change.
 
 ### Backing it up
 

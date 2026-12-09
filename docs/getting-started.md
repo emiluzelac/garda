@@ -133,12 +133,12 @@ you may want it back. The button is off while the scan runs.
 
 ## Where scans are kept
 
-|                    | In this browser                                                       | Self-hosted                                                                                |
-| ------------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Where              | This browser's IndexedDB, for this site                               | One JSON file per scan in the server's data folder: the `garda-data` volume in Docker      |
-| Who sees them      | Only this browser                                                     | Everyone signed in to the server                                                           |
-| A scan in progress | Saved when it ends. Closing or reloading the tab before then loses it | Runs on the server, and keeps running when you close the tab                               |
-| How many           | No limit set by Garda                                                 | 1,000. Saving one more deletes the scan that started longest ago, never the one just saved |
+|                    | In this browser                                                       | Self-hosted                                                                                                                          |
+| ------------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Where              | This browser's IndexedDB, for this site                               | One JSON file per scan in the server's data folder: the `garda-data` volume in Docker                                                |
+| Who sees them      | Only this browser                                                     | Everyone signed in to the server                                                                                                     |
+| A scan in progress | Saved when it ends. Closing or reloading the tab before then loses it | Runs on the server, and keeps running when you close the tab                                                                         |
+| How many           | No limit set by Garda                                                 | 1,000. Saving one more deletes an older run of something scanned more than once first; [Self-hosting](self-hosting.md) has the order |
 
 Clearing this site's data in the browser deletes the scans kept there. To move a scan between
 browsers or servers, download it and import it.

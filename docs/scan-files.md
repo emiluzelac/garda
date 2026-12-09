@@ -379,9 +379,10 @@ data/
 - `index.json` is the list the app shows. When it is missing or unreadable, the server rebuilds it
   at start from the files in `scans/`, putting each through the checks above. A file Garda cannot
   read as a scan stays where it is and is not listed.
-- The server keeps 1,000 scans. Saving one more deletes the one that started longest ago, but
-  never the scan just saved. An imported scan counts by its own start time: with 1,000 scans
-  kept, an older one you import stays, and is the first to go at the next save.
+- The server keeps 1,000 scans. Saving one more deletes an earlier run of something scanned more
+  than once first, and the latest scan of something only when there are none; within each, the
+  scan that reached the server first. Never the scan just saved. An imported scan counts from its
+  import, not from when it ran, so an older one you import stays like a new scan.
 - Deleting a scan in the app deletes its file.
 
 ### In the browser
