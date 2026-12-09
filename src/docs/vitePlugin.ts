@@ -22,6 +22,7 @@ import type { Plugin } from 'vite';
 import { allDocs, docPath } from './nav.ts';
 import { type ChromeIcons, pageHtml, searchIndex } from './page.ts';
 import { type ContentIcons, type RenderedDoc, renderDoc } from './render.ts';
+import { absoluteMarkdown, homeHead, llmsFullTxt, llmsTxt, markdownPath, robotsTxt, sitemapXml } from './seo.ts';
 
 type IconComponent = ComponentType<{ size?: number; className?: string; 'aria-hidden'?: boolean }>;
 const svg = (Icon: IconComponent, size: number) => renderToStaticMarkup(createElement(Icon, { size, className: 'g-icon', 'aria-hidden': true }));
@@ -66,18 +67,41 @@ export function checkFragments(docs: RenderedDoc[]): void {
 }
 
 /** Reads and renders every docs page. A file the nav does not list is an error. */
-export function loadDocs(docsDir: string): { docs: RenderedDoc[]; written: Set<string> } {
+export function loadDocs(docsDir: string): { docs: RenderedDoc[]; written: Set<string>; sources: Map<string, string> } {
   const listed = new Set(allDocs().map((d) => d.file));
   const present = filesUnder(docsDir);
   const stray = present.filter((f) => !listed.has(f));
   if (stray.length) throw new Error(`docs/${stray.join(', docs/')} ${stray.length === 1 ? 'is' : 'are'} not in the docs nav (src/docs/nav.ts).`);
   const written = new Set(present);
-  const docs = allDocs()
-    .filter((d) => written.has(d.file))
-    .map((d) => renderDoc(d.file, readFileSync(path.join(docsDir, d.file), 'utf8'), CONTENT_ICONS));
+  const sources = new Map(
+    allDocs()
+      .filter((d) => written.has(d.file))
+      .map((d) => [d.file, readFileSync(path.join(docsDir, d.file), 'utf8')] as const)
+  );
+  const docs = [...sources].map(([file, source]) => renderDoc(file, source, CONTENT_ICONS));
   checkFragments(docs);
-  return { docs, written };
+  return { docs, written, sources };
 }
+
+/**
+ * The files the site serves beside its pages, by path: robots.txt, the sitemap (public site only),
+ * llms.txt, llms-full.txt and each docs page's Markdown copy.
+ */
+export function siteFiles(docs: RenderedDoc[], sources: Map<string, string>, publicSite: boolean): Map<string, { type: string; body: string }> {
+  const files = new Map<string, { type: string; body: string }>();
+  files.set('/robots.txt', { type: 'text/plain; charset=utf-8', body: robotsTxt(publicSite) });
+  if (publicSite) files.set('/sitemap.xml', { type: 'application/xml; charset=utf-8', body: sitemapXml(docs) });
+  const pages = [...sources].map(([file, source]) => ({ file, markdown: absoluteMarkdown(file, source) }));
+  for (const page of pages) files.set(markdownPath(page.file), { type: 'text/markdown; charset=utf-8', body: page.markdown });
+  files.set('/llms.txt', { type: 'text/plain; charset=utf-8', body: llmsTxt(docs) });
+  files.set('/llms-full.txt', { type: 'text/plain; charset=utf-8', body: llmsFullTxt(pages) });
+  return files;
+}
+
+/** The browser build is the public site; any other build is a self-hosted server. */
+const isPublicSite = () => process.env.VITE_GARDA_MODE === 'browser';
+
+const HEAD_MARK = /<!-- garda:head[^>]*-->/;
 
 /**
  * Builds the docs into static pages: docs/<slug>/index.html beside the app, in the app's look, from
@@ -95,9 +119,26 @@ export function gardaDocs(): Plugin {
       root = config.root ? path.resolve(config.root) : process.cwd();
       return { build: { rollupOptions: { input: { main: path.join(root, 'index.html'), docs: shellFile() } } } };
     },
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html, ctx) {
+        if (!ctx.filename.endsWith('index.html')) return html;
+        if (!HEAD_MARK.test(html)) throw new Error('index.html has lost its <!-- garda:head --> mark.');
+        return html.replace(HEAD_MARK, homeHead());
+      },
+    },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const url = decodeURIComponent((req.url ?? '').split('?')[0]).replace(/\/+$/, '');
+        const generated = /^\/(robots\.txt|sitemap\.xml|llms(-full)?\.txt)$/.test(url) || /^\/docs(\/[a-z0-9/-]+)?\.md$/.test(url);
+        if (generated) {
+          const { docs, sources } = loadDocs(docsDir());
+          const file = siteFiles(docs, sources, isPublicSite()).get(url);
+          if (!file) return next();
+          res.setHeader('Content-Type', file.type);
+          res.end(file.body);
+          return;
+        }
         if (url !== '/docs' && !url.startsWith('/docs/')) return next();
         void (async () => {
           const { docs, written } = loadDocs(docsDir());
@@ -124,12 +165,15 @@ export function gardaDocs(): Plugin {
         if (asset.type !== 'asset') throw new Error('The docs shell is not an HTML asset.');
         const shell = String(asset.source);
         delete bundle[key];
-        const { docs, written } = loadDocs(docsDir());
+        const { docs, written, sources } = loadDocs(docsDir());
         for (const doc of docs) {
           const dir = docPath(doc.file).replace(/^\//, '');
           this.emitFile({ type: 'asset', fileName: `${dir}/index.html`, source: pageHtml(shell, doc, written, CHROME_ICONS) });
         }
         this.emitFile({ type: 'asset', fileName: 'docs/search.json', source: JSON.stringify(searchIndex(docs)) });
+        for (const [file, { body }] of siteFiles(docs, sources, isPublicSite())) {
+          this.emitFile({ type: 'asset', fileName: file.slice(1), source: body });
+        }
       },
     },
   };

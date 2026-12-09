@@ -1,7 +1,7 @@
 {
   "name": "Garda",
   "short_name": "Garda",
-  "description": "A security scanner that shows every request it made as a trace you can replay.",
+  "description": "Open-source security scanner for websites, dependency files, packages, GitHub repositories, domains and machines. Every scan draws as a live trace you can replay.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#07060c",

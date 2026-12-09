@@ -1,8 +1,9 @@
 import { Marked, type Token, type Tokens } from 'marked';
+import { REPO_URL } from '../core/site.ts';
 import { allDocs, docPath } from './nav.ts';
 
 /** Where the repository's files are read on the web, for links to files that are not docs pages. */
-export const REPO_URL = 'https://github.com/emiluzelac/garda';
+export { REPO_URL };
 
 export interface TocEntry {
   id: string;
@@ -70,7 +71,7 @@ export function headingId(text: string, used: Map<string, number>): string {
 }
 
 /** A relative link resolved against the file it is in, or null when it climbs out of the root. */
-function resolveRelative(fromFile: string, href: string): string | null {
+export function resolveRelative(fromFile: string, href: string): string | null {
   const parts = fromFile.split('/').slice(0, -1);
   for (const seg of href.split('/')) {
     if (seg === '..') {

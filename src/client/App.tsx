@@ -14,6 +14,7 @@ import { flushSync } from 'react-dom';
 import { applyScanEvent } from '../core/events.ts';
 import type { ScanRequest } from '../core/requests.ts';
 import { describeAddress, downloadName, isAppPath, requestFromAddress, resolveAddress, scanAddress } from '../core/routes.ts';
+import { DESCRIPTION, HOME_TITLE } from '../core/site.ts';
 import { type Finding, type ScanRecord, type ScanSummary, summarizeScan } from '../core/types.ts';
 import { type Backend, browserBackend, detectMode, type LiveMessage, serverBackend, session, type SessionInfo } from './backend.ts';
 import { Canvas } from './components/Canvas.tsx';
@@ -400,7 +401,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
   }, [followAddress]);
 
   useEffect(() => {
-    document.title = scan ? `${scan.title} · Garda` : 'Garda';
+    document.title = scan ? `${scan.title} · Garda` : HOME_TITLE;
   }, [scan]);
 
   const layout = useMemo(() => (scan ? computeLayout(scan) : null), [scan]);
@@ -783,11 +784,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
               <>
                 <Mark size={72} />
                 <h2 id="g-empty-h">Run your first scan</h2>
-                <p>
-                  {backend.mode === 'server'
-                    ? 'Scan a website, a lockfile, a package, a GitHub repository, a domain’s DNS, or a machine with the agent. Every request Garda makes is drawn as it happens.'
-                    : 'Scan a lockfile, a package, a GitHub repository or a domain’s DNS, right here in your browser. Nothing goes to a Garda server; every request is drawn as it happens.'}
-                </p>
+                <p>{DESCRIPTION}</p>
                 <button type="button" className="g-btn" data-primary="" data-size="lg" onClick={() => setNewOpen(true)}>
                   <AddCircleLinear size={20} aria-hidden="true" />
                   New scan

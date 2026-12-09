@@ -200,7 +200,8 @@ except on `main`.
 `npm run build` makes the self-hosted build:
 
 1. Vite builds the app into `dist/client`, and the docs plugin writes every page under
-   `dist/client/docs/` with its search index.
+   `dist/client/docs/` with its search index, and the files for search engines and language
+   models (see [Search engines, social sites and llms.txt](#search-engines-social-sites-and-llmstxt)).
 2. [`scripts/build-server.mjs`](../scripts/build-server.mjs) bundles two files with esbuild:
    - `dist/server.mjs`, the server, as an ES module for Node.js 20. Its npm packages stay outside
      the bundle and load from `node_modules` when it runs, except `@pandatix/js-cvss`, which is
@@ -375,6 +376,27 @@ the docs alone:
 ```sh
 npx tsx --test src/docs/render.test.ts
 ```
+
+### Search engines, social sites and llms.txt
+
+[`src/docs/seo.ts`](../src/docs/seo.ts) writes them, from what
+[`src/core/site.ts`](../src/core/site.ts) says about Garda: its name, the description (the
+repository's description on GitHub, word for word, which the app's first screen shows too), the
+home page's title and the public site's address. Each build writes:
+
+- In every page's head: the canonical address on the public site, and Open Graph and Twitter tags
+  with the page's title and description. The home page also gets structured data
+  (`SoftwareApplication`).
+- `robots.txt`. The browser build is the public site: it asks to be indexed and names the sitemap.
+  The self-hosted build asks for nothing to be indexed, since a server is someone's own tool.
+- `sitemap.xml` (browser build only): the home page and every docs page.
+- A Markdown copy of each docs page at its address plus `.md`, such as `/docs/scans/domain.md`,
+  with every relative link made absolute: another docs page links to its copy, another file in the
+  repository to GitHub.
+- `llms.txt` ([llmstxt.org](https://llmstxt.org)): what Garda is, and every docs page's Markdown
+  copy in reading order. `llms-full.txt` holds every page in one file.
+
+`npm run dev` serves the same files, made from the current Markdown on each request.
 
 ### Previewing
 

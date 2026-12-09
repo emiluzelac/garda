@@ -1,6 +1,7 @@
 import { LOGO_HEIGHT, LOGO_MARK_Y, LOGO_WIDTH, MARK, WORDMARK } from '../client/brandPaths.ts';
 import { allDocs, DOCS_NAV, docPath } from './nav.ts';
 import { REPO_URL, type RenderedDoc } from './render.ts';
+import { headTags } from './seo.ts';
 
 /** The chrome's icons, as SVG markup. The build renders them from Icona. */
 export interface ChromeIcons {
@@ -104,9 +105,11 @@ export function pageBody(doc: RenderedDoc, written: Set<string>, icons: ChromeIc
 /** Fills the built shell's placeholders for one page. */
 export function pageHtml(shell: string, doc: RenderedDoc, written: Set<string>, icons: ChromeIcons): string {
   const title = doc.file === 'README.md' ? 'Garda docs' : `${doc.title} · Garda docs`;
+  const description = doc.description.slice(0, 300);
   return shell
     .replace('{{title}}', escapeHtml(title))
-    .replace('{{description}}', escapeHtml(doc.description.slice(0, 300)))
+    .replace('{{description}}', escapeHtml(description))
+    .replace('{{head}}', headTags({ title, description, path: doc.path, type: 'article' }))
     .replace('{{body}}', pageBody(doc, written, icons));
 }
 
