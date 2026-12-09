@@ -1,12 +1,4 @@
-import {
-  CheckCircleBoldDuotone,
-  CloseCircleBoldDuotone,
-  DangerBoldDuotone,
-  DangerSquareBoldDuotone,
-  DangerTriangleBoldDuotone,
-  InfoCircleBoldDuotone,
-  MinusCircleBoldDuotone,
-} from '@emiluzelac/icona';
+import { CheckCircleLinear, CloseCircleLinear, DangerLinear, DangerSquareLinear, DangerTriangleLinear, InfoCircleLinear, MinusCircleLinear } from '@emiluzelac/icona';
 import { useId } from 'react';
 import type { CheckStatus, Severity } from '../core/types.ts';
 import { MARK_ARC, MARK_RINGS, WORDMARK } from './brandPaths.ts';
@@ -20,13 +12,13 @@ export function StateIcon({ state, size = 16 }: { state: State } & IconProps) {
   const p = { size, className: 'g-icon', 'aria-hidden': true } as const;
   switch (state) {
     case 'ok':
-      return <CheckCircleBoldDuotone {...p} />;
+      return <CheckCircleLinear {...p} />;
     case 'watch':
-      return <DangerTriangleBoldDuotone {...p} />;
+      return <DangerTriangleLinear {...p} />;
     case 'problem':
-      return <CloseCircleBoldDuotone {...p} />;
+      return <CloseCircleLinear {...p} />;
     case 'nodata':
-      return <MinusCircleBoldDuotone {...p} />;
+      return <MinusCircleLinear {...p} />;
   }
 }
 
@@ -35,13 +27,13 @@ export function SeverityIcon({ severity, size = 14 }: { severity: Severity } & I
   const p = { size, className: 'g-icon', 'aria-hidden': true } as const;
   switch (severity) {
     case 'critical':
-      return <DangerBoldDuotone {...p} />;
+      return <DangerLinear {...p} />;
     case 'high':
-      return <DangerSquareBoldDuotone {...p} />;
+      return <DangerSquareLinear {...p} />;
     case 'medium':
-      return <DangerTriangleBoldDuotone {...p} />;
+      return <DangerTriangleLinear {...p} />;
     case 'low':
-      return <InfoCircleBoldDuotone {...p} />;
+      return <InfoCircleLinear {...p} />;
   }
 }
 
@@ -108,17 +100,21 @@ export function Mark({ size = 32, className }: IconProps & { className?: string 
   );
 }
 
-/** The mark and the wordmark, as in the brand file; the word takes the text color. */
+/** Space between the mark and the word, in the logo's units; the brand file's own was too tight. */
+const LOGO_GAP = 16;
+const LOGO_WIDTH = 422.04 + LOGO_GAP;
+
+/** The mark and the wordmark, as in public/garda-logo.svg; the word takes the text color. */
 export function Logo({ height = 40 }: { height?: number }) {
   const id = useId().replace(/:/g, '');
   return (
-    <svg height={height} width={(height * 422.04) / 140.65} viewBox="0 0 422.04 140.65" role="img" aria-label="Garda" className="g-logo">
+    <svg height={height} width={(height * LOGO_WIDTH) / 140.65} viewBox={`0 0 ${LOGO_WIDTH} 140.65`} role="img" aria-label="Garda" className="g-logo">
       <MarkGradients id={id} />
       <g transform="translate(0 33.3)">
         <path d={MARK_RINGS} fill={`url(#${id}r)`} />
         <path d={MARK_ARC} fill={`url(#${id}a)`} />
       </g>
-      <path d={WORDMARK} fill="currentColor" />
+      <path d={WORDMARK} fill="currentColor" transform={`translate(${LOGO_GAP} 0)`} />
     </svg>
   );
 }

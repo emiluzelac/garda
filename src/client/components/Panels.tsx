@@ -1,4 +1,4 @@
-import { PauseBoldDuotone, PlayBoldDuotone, RestartBoldDuotone } from '@emiluzelac/icona';
+import { PauseLinear, PlayLinear, RestartLinear } from '@emiluzelac/icona';
 import { type CSSProperties, memo, useMemo, useState } from 'react';
 import { type Finding, type ScanRecord, SEVERITIES, type Severity } from '../../core/types.ts';
 import type { Playback } from '../hooks.ts';
@@ -82,6 +82,8 @@ export const FindingsPanel = memo(function FindingsPanel({
   total,
   panes,
   selectedId,
+  focusId,
+  stepLabel,
   onOpen,
 }: {
   /** Findings up to the playhead, worst first. */
@@ -91,6 +93,9 @@ export const FindingsPanel = memo(function FindingsPanel({
   /** True when the rail is a viewport-high pane that scrolls on its own. */
   panes: boolean;
   selectedId: string | null;
+  /** The finding the trace is joined to. */
+  focusId: string | null;
+  stepLabel: (stepId: string) => string | null;
   onOpen: (f: Finding) => void;
 }) {
   const [filter, setFilter] = useState<Severity | null>(null);
@@ -142,7 +147,15 @@ export const FindingsPanel = memo(function FindingsPanel({
           <ul className="g-list">
             {visible.map((f) => (
               <li key={f.id}>
-                <button type="button" className="g-row" aria-current={selectedId === f.id ? 'true' : undefined} onClick={() => onOpen(f)}>
+                <button
+                  type="button"
+                  className="g-row"
+                  data-finding={f.id}
+                  data-sev={f.severity}
+                  data-focus={focusId === f.id || undefined}
+                  aria-current={selectedId === f.id ? 'true' : undefined}
+                  onClick={() => onOpen(f)}
+                >
                   <span className="g-row-t">
                     <Rich text={f.title} />
                   </span>
@@ -153,6 +166,12 @@ export const FindingsPanel = memo(function FindingsPanel({
                     {f.confidence === 'likely' && <span className="g-likely">likely</span>}
                     <span className="g-num">T+{formatMs(f.atMs)}</span>
                   </span>
+                  {stepLabel(f.stepId) && (
+                    <span className="g-row-by">
+                      <span className="g-row-dia" aria-hidden="true" />
+                      found by <Rich text={stepLabel(f.stepId) ?? ''} />
+                    </span>
+                  )}
                 </button>
               </li>
             ))}
@@ -245,10 +264,10 @@ export function PlaybackBar({ scan, playback }: { scan: ScanRecord; playback: Pl
     <section className="g-play" aria-label="Replay">
       <div className="g-play-b">
         <button type="button" className="g-icon-b" aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause' : 'Play'} onClick={playback.toggle}>
-          {playing ? <PauseBoldDuotone size={24} aria-hidden="true" /> : <PlayBoldDuotone size={24} aria-hidden="true" />}
+          {playing ? <PauseLinear size={24} aria-hidden="true" /> : <PlayLinear size={24} aria-hidden="true" />}
         </button>
         <button type="button" className="g-icon-b" aria-label="Replay from the start" title="From the start" onClick={playback.restart}>
-          <RestartBoldDuotone size={20} aria-hidden="true" />
+          <RestartLinear size={20} aria-hidden="true" />
         </button>
       </div>
       <div className="g-speeds" role="group" aria-label="Replay speed">
@@ -275,18 +294,31 @@ export function PlaybackBar({ scan, playback }: { scan: ScanRecord; playback: Pl
             </button>
           )}
         </div>
-        <input
-          type="range"
-          className="g-range"
-          min={0}
-          max={duration}
-          step="any"
-          value={Math.min(playhead, duration)}
-          style={{ '--progress': progress } as CSSProperties}
-          aria-label="Position in the scan"
-          aria-valuetext={`T+${formatMs(playhead)} of ${formatMs(scan.durationMs)}`}
-          onChange={(e) => playback.seek(Number(e.currentTarget.value))}
-        />
+        <div className="g-track">
+          <span className="g-ticks" aria-hidden="true">
+            {scan.findings.map((f) => (
+              <span
+                key={f.id}
+                className="g-tick"
+                data-sev={f.severity}
+                data-past={f.atMs <= playhead || undefined}
+                style={{ left: `${Math.min(100, (f.atMs / duration) * 100)}%` }}
+              />
+            ))}
+          </span>
+          <input
+            type="range"
+            className="g-range"
+            min={0}
+            max={duration}
+            step="any"
+            value={Math.min(playhead, duration)}
+            style={{ '--progress': progress } as CSSProperties}
+            aria-label="Position in the scan"
+            aria-valuetext={`T+${formatMs(playhead)} of ${formatMs(scan.durationMs)}`}
+            onChange={(e) => playback.seek(Number(e.currentTarget.value))}
+          />
+        </div>
       </div>
       <div className="g-play-clock">
         <span className="g-big">T+{formatClock(Math.min(playhead, duration))}</span>

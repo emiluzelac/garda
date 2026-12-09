@@ -4,13 +4,23 @@
   "outputDirectory": "dist/demo",
   "installCommand": "npm ci",
   "framework": null,
+  "rewrites": [
+    {
+      "source": "/:kind(npm|pypi|go|crates|rubygems|packagist|maven|nuget|github|dns|web|lockfile|advisories|machine)",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/:kind(npm|pypi|go|crates|rubygems|packagist|maven|nuget|github|dns|web|lockfile|advisories|machine)/:rest*",
+      "destination": "/index.html"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",
       "headers": [
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://api.osv.dev https://api.deps.dev https://api.github.com https://raw.githubusercontent.com https://dns.google; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://api.osv.dev https://api.deps.dev https://api.github.com https://raw.githubusercontent.com https://dns.google https://registry.npmjs.org https://crates.io https://azuresearch-usnc.nuget.org https://packagist.org; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
         },
         {
           "key": "X-Content-Type-Options",

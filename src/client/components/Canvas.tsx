@@ -1,4 +1,4 @@
-import { AddCircleBoldDuotone, MaximizeBoldDuotone, MinusCircleBoldDuotone } from '@emiluzelac/icona';
+import { MagnifierZoomInLinear, MagnifierZoomOutLinear, MaximizeLinear } from '@emiluzelac/icona';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ScanRecord, StepKind } from '../../core/types.ts';
 import { ACCENT, INK, INK_2, KIND_COLOR, LINE_2, NODATA, OK_INK, PROBLEM_INK, rgba, SEVERITY_COLOR } from '../palette.ts';
@@ -13,6 +13,10 @@ interface CanvasProps {
   reducedMotion: boolean;
   selectedStepId: string | null;
   onSelectStep: (stepId: string) => void;
+  /** The finding the rail is pointing at: its step glows and its position is reported each frame. */
+  focusStepId?: string | null;
+  /** Where the focused step is on the page now, in client pixels; null when it is out of sight. */
+  onFocusPoint?: (point: { x: number; y: number } | null) => void;
 }
 
 interface Transform {
@@ -32,13 +36,38 @@ function bezier(p0: number, p1: number, p2: number, p3: number, t: number): numb
   return m * m * m * p0 + 3 * m * m * t * p1 + 3 * m * t * t * p2 + t * t * t * p3;
 }
 
+/** A soft round glow, drawn once per color and size and then stamped; gradients per node per frame are too slow for big scans. */
+const SPRITES = new Map<string, HTMLCanvasElement>();
+function glowSprite(color: string, radius: number, dpr: number): HTMLCanvasElement {
+  const key = `${color}:${radius}:${dpr}`;
+  let sprite = SPRITES.get(key);
+  if (!sprite) {
+    sprite = document.createElement('canvas');
+    const px = Math.ceil(radius * 2 * dpr);
+    sprite.width = px;
+    sprite.height = px;
+    const g = sprite.getContext('2d');
+    if (g) {
+      const grad = g.createRadialGradient(px / 2, px / 2, 0, px / 2, px / 2, px / 2);
+      grad.addColorStop(0, rgba(color, 0.9));
+      grad.addColorStop(0.18, rgba(color, 0.42));
+      grad.addColorStop(0.5, rgba(color, 0.1));
+      grad.addColorStop(1, rgba(color, 0));
+      g.fillStyle = grad;
+      g.fillRect(0, 0, px, px);
+    }
+    SPRITES.set(key, sprite);
+  }
+  return sprite;
+}
+
 function seed(id: string): number {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
   return ((h >>> 0) % 1000) / 1000;
 }
 
-export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedStepId, onSelectStep }: CanvasProps) {
+export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedStepId, onSelectStep, focusStepId = null, onFocusPoint }: CanvasProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [size, setSize] = useState({ width: 900, height: 560 });
@@ -47,8 +76,8 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
   const [kindFilter, setKindFilter] = useState<StepKind | null>(null);
 
   // The animation loop reads the latest props from here instead of restarting on every change.
-  const live = useRef({ scan, layout, snapshot, speed, reducedMotion, selectedStepId, transform, size, hoverId: null as string | null, kindFilter });
-  live.current = { scan, layout, snapshot, speed, reducedMotion, selectedStepId, transform, size, hoverId: hover?.id ?? null, kindFilter };
+  const live = useRef({ scan, layout, snapshot, speed, reducedMotion, selectedStepId, transform, size, hoverId: null as string | null, kindFilter, focusStepId, onFocusPoint });
+  live.current = { scan, layout, snapshot, speed, reducedMotion, selectedStepId, transform, size, hoverId: hover?.id ?? null, kindFilter, focusStepId, onFocusPoint };
 
   /** Where each node is drawn now; it glides toward its layout position as a live scan grows. */
   const shown = useRef(new Map<string, { x: number; y: number }>());
@@ -120,7 +149,19 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
     const frame = (now: number) => {
       const dt = Math.min(64, now - last);
       last = now;
-      const { scan: s, layout: lay, snapshot: snap, speed: sp, reducedMotion: still, selectedStepId: sel, transform: t, size: sz, hoverId, kindFilter: kf } = live.current;
+      const {
+        layout: lay,
+        snapshot: snap,
+        speed: sp,
+        reducedMotion: still,
+        selectedStepId: sel,
+        transform: t,
+        size: sz,
+        hoverId,
+        kindFilter: kf,
+        focusStepId: focusId,
+        onFocusPoint: report,
+      } = live.current;
       const dpr = window.devicePixelRatio || 1;
       if (canvas.width !== Math.round(sz.width * dpr) || canvas.height !== Math.round(sz.height * dpr)) {
         canvas.width = Math.round(sz.width * dpr);
@@ -163,9 +204,9 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
       }
 
       // 1. Lane rules
-      ctx.setLineDash([3, 6]);
+      ctx.setLineDash([2, 7]);
       ctx.lineWidth = 1;
-      ctx.strokeStyle = rgba(LINE_2, 0.55);
+      ctx.strokeStyle = rgba(LINE_2, 0.45);
       for (let i = 1; i < lay.lanes; i++) {
         const y = toScreen(0, i / lay.lanes, t).y;
         ctx.beginPath();
@@ -175,6 +216,8 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
       }
       ctx.setLineDash([]);
 
+      // Nodes shrink a little as a scan grows, so hundreds of them still read as a picture.
+      const k = lay.nodes.length > 400 ? 0.72 : lay.nodes.length > 150 ? 0.86 : 1;
       const visible = (n: LayoutNode) => n.step.startMs <= ph;
       const findingVisible = (n: LayoutNode) => n.findings.some((f) => f.atMs <= ph);
       const highlighted = (n: LayoutNode) => (lin ? lin.has(n.step.id) : true) && (kf ? n.step.kind === kf : true);
@@ -205,10 +248,10 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
         }
         const sev = hasFinding ? worstSeverity(n.findings.filter((f) => f.atMs <= ph)) : null;
         const base = sev ? SEVERITY_COLOR[sev] : isLit ? ACCENT : INK_2;
-        const alpha = dim ? 0.05 : isLit ? 0.9 : progress < 1 ? 0.6 : running ? 0.42 : 0.38;
+        const alpha = dim ? 0.05 : isLit ? 0.95 : sev ? 0.7 : progress < 1 ? 0.75 : running ? 0.55 : 0.45;
         ctx.save();
         ctx.strokeStyle = rgba(base, alpha);
-        ctx.lineWidth = isLit ? 1.7 : progress < 1 ? 1.4 : 1;
+        ctx.lineWidth = isLit ? 2 : sev ? 1.5 : progress < 1 ? 1.6 : 1.2;
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
         let tipX = b.x;
@@ -253,11 +296,11 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
           ctx.bezierCurveTo(c1x, c1y, c2x, c2y, bx, by);
         }
         ctx.strokeStyle = style;
-        ctx.lineWidth = 0.9;
+        ctx.lineWidth = curves.length > 400 ? 0.8 : 1.1;
         ctx.stroke();
       };
       strokeAll(faded, rgba(INK_2, 0.04));
-      strokeAll(settled, rgba(INK_2, settled.length > 400 ? 0.12 : 0.2));
+      strokeAll(settled, rgba(ACCENT, settled.length > 400 ? 0.16 : settled.length > 120 ? 0.24 : 0.34));
 
       // 3. Nodes
       for (const n of lay.nodes) {
@@ -271,12 +314,13 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
         ctx.globalAlpha = dim ? 0.12 : 1;
         const born = age(`b:${st.id}`, st.startMs);
         if (born < BIRTH_MS && !dim) {
-          const k = born / BIRTH_MS;
-          ctx.fillStyle = rgba(ACCENT, (1 - k) * 0.4);
+          const b = born / BIRTH_MS;
+          ctx.fillStyle = rgba(ACCENT, (1 - b) * 0.4);
           ctx.beginPath();
-          ctx.arc(p.x, p.y, 3 + (1 - k) * 14, 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, 3 + (1 - b) * 14, 0, Math.PI * 2);
           ctx.fill();
         }
+        const focused = st.id === focusId;
         const shownFindings = n.findings.filter((f) => f.atMs <= ph);
         const sev = worstSeverity(shownFindings);
 
@@ -291,18 +335,21 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
             ctx.arc(p.x, p.y, 6 + w * 22, 0, Math.PI * 2);
             ctx.stroke();
           }
-          const glowR = isSel ? 17 : 11;
-          const g = ctx.createRadialGradient(p.x, p.y, 1, p.x, p.y, glowR);
-          g.addColorStop(0, rgba(color, 0.55));
-          g.addColorStop(1, rgba(color, 0));
-          ctx.fillStyle = g;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, glowR, 0, Math.PI * 2);
-          ctx.fill();
-          const r = isSel ? 6.4 : 4.8;
+          const glowR = (isSel || focused ? 30 : 22) * k;
+          ctx.drawImage(glowSprite(color, glowR, dpr), p.x - glowR, p.y - glowR, glowR * 2, glowR * 2);
+          // A ring stays around every finding, so they read at a glance among hundreds of checks.
+          if (!dim) {
+            const pulse = focused && !still ? 0.5 + 0.5 * Math.sin(now * 0.004) : 0.5;
+            ctx.strokeStyle = rgba(color, focused ? 0.35 + pulse * 0.3 : 0.28);
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, (focused ? 17 + pulse * 3 : 12) * k, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          const r = (isSel || focused ? 8 : 6.4) * k;
           ctx.fillStyle = color;
           ctx.strokeStyle = '#07060c';
-          ctx.lineWidth = 1.2;
+          ctx.lineWidth = 1.4;
           ctx.beginPath();
           ctx.moveTo(p.x, p.y - r);
           ctx.lineTo(p.x + r, p.y);
@@ -313,24 +360,18 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
           ctx.stroke();
         } else if (st.kind === 'scope') {
           const pulse = still ? 0.5 : 0.5 + 0.5 * Math.sin(now * 0.004);
-          const halo = running ? 14 + pulse * 5 : 11;
-          const g = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, halo);
-          g.addColorStop(0, 'rgba(255,255,255,0.7)');
-          g.addColorStop(0.5, rgba(ACCENT, 0.25));
-          g.addColorStop(1, rgba(ACCENT, 0));
-          ctx.fillStyle = g;
+          const halo = running ? 26 + pulse * 6 : 22;
+          ctx.drawImage(glowSprite('#ffffff', halo, dpr), p.x - halo, p.y - halo, halo * 2, halo * 2);
+          ctx.fillStyle = '#ffffff';
           ctx.beginPath();
-          ctx.arc(p.x, p.y, halo, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = INK;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
           ctx.fill();
         } else if (st.kind === 'check') {
-          const r = isSel ? 3.6 : 2.5;
+          const r = (isSel ? 4.4 : 3.2) * k;
           const status = n.check?.status ?? (st.status === 'ok' ? 'passed' : st.status === 'skipped' ? 'not-checked' : 'failed');
           if (status === 'passed') {
-            ctx.fillStyle = rgba(OK_INK, 0.85);
+            if (!dim) ctx.drawImage(glowSprite(OK_INK, 9 * k, dpr), p.x - 9 * k, p.y - 9 * k, 18 * k, 18 * k);
+            ctx.fillStyle = rgba(OK_INK, 0.95);
             ctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
           } else if (status === 'not-checked') {
             ctx.strokeStyle = NODATA;
@@ -342,13 +383,11 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
             ctx.strokeRect(p.x - r, p.y - r, r * 2, r * 2);
           }
         } else {
-          const r = isSel ? 5 : st.kind === 'parse' || st.kind === 'host' ? 3.4 : 3.2;
+          const r = (isSel ? 5.6 : 4.2) * k;
           const color = KIND_COLOR[st.kind];
-          if (running && !dim) {
-            ctx.fillStyle = rgba(INK, 0.22);
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, r + 3.4, 0, Math.PI * 2);
-            ctx.fill();
+          if (!dim) {
+            const gr = (running ? 16 : 12) * k;
+            ctx.drawImage(glowSprite(running ? '#ffffff' : color, gr, dpr), p.x - gr, p.y - gr, gr * 2, gr * 2);
           }
           ctx.fillStyle = running ? '#ffffff' : st.status === 'skipped' ? NODATA : color;
           ctx.beginPath();
@@ -370,6 +409,16 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
           ctx.stroke();
         }
         ctx.globalAlpha = 1;
+      }
+
+      if (report) {
+        const fp = focusId ? pos.get(focusId) : undefined;
+        const node = focusId ? lay.byId.get(focusId) : undefined;
+        const shownNow = fp && node && node.findings.some((f) => f.atMs <= ph) && fp.x >= 0 && fp.x <= sz.width && fp.y >= 0 && fp.y <= sz.height;
+        if (shownNow) {
+          const rect = canvas.getBoundingClientRect();
+          report({ x: rect.left + fp.x, y: rect.top + fp.y });
+        } else report(null);
       }
       raf = requestAnimationFrame(frame);
     };
@@ -512,19 +561,19 @@ export function Canvas({ scan, layout, snapshot, speed, reducedMotion, selectedS
             </button>
           ))}
           <span className="g-legend-key" aria-hidden="true">
-            <span className="g-legend-dia" style={{ background: SEVERITY_COLOR.high }} />
+            <span className="g-legend-dia" style={{ background: SEVERITY_COLOR[worstSeverity(scan.findings) ?? 'high'] }} />
             finding
           </span>
         </div>
         <div className="g-zoom" role="group" aria-label="Zoom">
-          <button type="button" className="g-icon-b" aria-label="Zoom in" title="Zoom in" onClick={() => setTransform((p) => ({ ...p, scale: Math.min(6, p.scale * 1.25) }))}>
-            <AddCircleBoldDuotone size={20} aria-hidden="true" />
+          <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => setTransform((p) => ({ ...p, scale: Math.max(0.5, p.scale / 1.25) }))}>
+            <MagnifierZoomOutLinear size={18} aria-hidden="true" />
           </button>
-          <button type="button" className="g-icon-b" aria-label="Zoom out" title="Zoom out" onClick={() => setTransform((p) => ({ ...p, scale: Math.max(0.5, p.scale / 1.25) }))}>
-            <MinusCircleBoldDuotone size={20} aria-hidden="true" />
+          <button type="button" aria-label="Fit to view" title="Fit to view" onClick={() => setTransform(IDENTITY)}>
+            <MaximizeLinear size={18} aria-hidden="true" />
           </button>
-          <button type="button" className="g-icon-b" aria-label="Fit to view" title="Fit to view" onClick={() => setTransform(IDENTITY)}>
-            <MaximizeBoldDuotone size={20} aria-hidden="true" />
+          <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => setTransform((p) => ({ ...p, scale: Math.min(6, p.scale * 1.25) }))}>
+            <MagnifierZoomInLinear size={18} aria-hidden="true" />
           </button>
         </div>
       </div>

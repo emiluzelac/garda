@@ -1,6 +1,6 @@
 import {
   BoxBoldDuotone,
-  ChevronUpDownBoldDuotone,
+  ChevronUpDownLinear,
   CodeBoldDuotone,
   DocumentTextBoldDuotone,
   GlobalBoldDuotone,
@@ -10,8 +10,9 @@ import {
   ShieldWarningBoldDuotone,
   UploadMinimalisticBoldDuotone,
 } from '@emiluzelac/icona';
-import { type ComponentType, type DragEvent, type FormEvent, type InputHTMLAttributes, type ReactNode, useId, useState } from 'react';
+import { type ComponentType, type DragEvent, type FormEvent, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, useEffect, useId, useState } from 'react';
 import { DEPS_DEV_SYSTEM, ECOSYSTEMS, MAX_UPLOAD_BYTES, SUPPORTED_FILES } from '../../core/catalog.ts';
+import { canSearch, type PackageSuggestion, shortCount } from '../../core/packageSearch.ts';
 import type { ScanRequest } from '../../core/requests.ts';
 import type { Backend } from '../backend.ts';
 import { StateIcon } from '../icons.tsx';
@@ -144,10 +145,146 @@ function Select({
           {children}
         </select>
         <span className="g-chev" aria-hidden="true">
-          <ChevronUpDownBoldDuotone size={16} />
+          <ChevronUpDownLinear size={16} />
         </span>
       </span>
     </div>
+  );
+}
+
+/**
+ * The package name, with the registry's matches as you type (a combobox). A bare name is often
+ * someone else's package, so each match shows its scope, version and downloads.
+ */
+function PackageName({ backend, ecosystem, before, after }: { backend: Backend; ecosystem: string; before: ReactNode; after: ReactNode }) {
+  const id = useId();
+  const listId = `${id}-list`;
+  const [value, setValue] = useState('');
+  const [items, setItems] = useState<PackageSuggestion[]>([]);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle');
+  const searchable = canSearch(ecosystem);
+
+  useEffect(() => {
+    const q = value.trim();
+    if (!searchable || q.length < 2) {
+      setItems([]);
+      setStatus('idle');
+      return;
+    }
+    const ctl = new AbortController();
+    const timer = setTimeout(() => {
+      setStatus('loading');
+      backend.searchPackages(ecosystem, q, ctl.signal).then(
+        (found) => {
+          setItems(found);
+          setActive(-1);
+          setStatus('idle');
+        },
+        () => !ctl.signal.aborted && setStatus('error')
+      );
+    }, 220);
+    return () => {
+      clearTimeout(timer);
+      ctl.abort();
+    };
+  }, [backend, ecosystem, searchable, value]);
+
+  const shown = open && items.length > 0;
+  const pick = (s: PackageSuggestion) => {
+    setValue(s.name);
+    setOpen(false);
+    setActive(-1);
+  };
+  const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!items.length) return;
+      e.preventDefault();
+      setOpen(true);
+      setActive((a) => (e.key === 'ArrowDown' ? (a + 1) % items.length : a <= 0 ? items.length - 1 : a - 1));
+    } else if (e.key === 'Enter' && shown && active >= 0) {
+      e.preventDefault();
+      pick(items[active]);
+    } else if (e.key === 'Escape' && shown) {
+      // Closes the list, not the dialog.
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      setActive(-1);
+    }
+  };
+
+  return (
+    <>
+      <div className="g-row3">
+        {before}
+        <div className="g-field">
+          <label htmlFor={id} className="g-sr">
+            Package name
+          </label>
+          <input
+            id={id}
+            name="name"
+            className="g-input"
+            placeholder={ecosystem === 'npm' ? 'Package name, e.g. @scope/name or lodash' : 'Package name, e.g. lodash'}
+            required
+            autoFocus
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            autoComplete="off"
+            role={searchable ? 'combobox' : undefined}
+            aria-autocomplete={searchable ? 'list' : undefined}
+            aria-expanded={searchable ? shown : undefined}
+            aria-controls={searchable ? listId : undefined}
+            aria-activedescendant={shown && active >= 0 && active < items.length ? `${listId}-${active}` : undefined}
+            value={value}
+            onChange={(e) => {
+              setValue(e.currentTarget.value);
+              setOpen(true);
+            }}
+            onFocus={() => setOpen(true)}
+            onBlur={() => setOpen(false)}
+            onKeyDown={onKey}
+          />
+        </div>
+        {after}
+      </div>
+      <PackageList id={listId} items={shown ? items : []} active={active} onPick={pick} />
+      <span className="g-sr" aria-live="polite">
+        {status === 'error' ? 'The registry did not answer; type the full name.' : shown ? `${items.length} packages match.` : ''}
+      </span>
+    </>
+  );
+}
+
+/** Rendered under the whole row, so long names and descriptions have the dialog's width. */
+function PackageList({ id, items, active, onPick }: { id: string; items: PackageSuggestion[]; active: number; onPick: (s: PackageSuggestion) => void }) {
+  return (
+    <ul id={id} role="listbox" aria-label="Matching packages" className="g-combo" hidden={items.length === 0}>
+      {items.map((s, i) => (
+        <li
+          key={s.name}
+          id={`${id}-${i}`}
+          role="option"
+          aria-selected={i === active}
+          className="g-combo-o"
+          // Keeps focus in the text box, so picking does not close the list first.
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={() => onPick(s)}
+        >
+          <span className="g-combo-n">{s.name}</span>
+          {s.version && <span className="g-combo-v g-num">{s.version}</span>}
+          {s.downloads !== null && (
+            <span className="g-combo-dl">
+              <span className="g-num">{shortCount(s.downloads)}</span> {s.period === 'a month' ? 'a month' : s.period === 'in 90 days' ? 'in 90 days' : 'downloads'}
+            </span>
+          )}
+          {s.description && <span className="g-combo-d">{s.description}</span>}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -278,17 +415,21 @@ function NewScanBody({ backend, onClose, onStarted }: { backend: Backend; onClos
               />
             )}
             {kind === 'package' && (
-              <div className="g-row3">
-                <Select name="ecosystem" label="Ecosystem" defaultValue={ecosystem} onChange={setEcosystem}>
-                  {ECOSYSTEMS.map((e) => (
-                    <option key={e} value={e}>
-                      {e}
-                    </option>
-                  ))}
-                </Select>
-                <Field key="pkg" name="name" label="Package name, e.g. lodash" required autoFocus />
-                <Field name="version" label={needsVersion ? 'Version' : 'Version (latest if empty)'} required={needsVersion} />
-              </div>
+              <PackageName
+                key="pkg"
+                backend={backend}
+                ecosystem={ecosystem}
+                before={
+                  <Select name="ecosystem" label="Ecosystem" defaultValue={ecosystem} onChange={setEcosystem}>
+                    {ECOSYSTEMS.map((e) => (
+                      <option key={e} value={e}>
+                        {e}
+                      </option>
+                    ))}
+                  </Select>
+                }
+                after={<Field name="version" label={needsVersion ? 'Version' : 'Version (latest if empty)'} required={needsVersion} />}
+              />
             )}
             {kind === 'github' && (
               <Field

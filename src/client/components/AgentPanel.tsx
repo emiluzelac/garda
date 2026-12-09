@@ -1,4 +1,4 @@
-import { CheckCircleBoldDuotone, ChevronUpDownBoldDuotone, CopyBoldDuotone, DownloadMinimalisticBoldDuotone, TrashBinMinimalisticBoldDuotone } from '@emiluzelac/icona';
+import { CheckCircleLinear, ChevronUpDownLinear, CopyLinear, DownloadMinimalisticLinear, TrashBinMinimalisticLinear } from '@emiluzelac/icona';
 import { type FormEvent, useCallback, useEffect, useId, useState } from 'react';
 import type { AgentTokenSummary } from '../../core/types.ts';
 import { type AgentPlatform, agents, type Backend } from '../backend.ts';
@@ -52,7 +52,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   };
   return (
     <button type="button" className="g-btn" data-size="sm" onClick={() => void copy()}>
-      {done ? <CheckCircleBoldDuotone size={16} aria-hidden="true" /> : <CopyBoldDuotone size={16} aria-hidden="true" />}
+      {done ? <CheckCircleLinear size={16} aria-hidden="true" /> : <CopyLinear size={16} aria-hidden="true" />}
       {done ? 'Copied' : label}
     </button>
   );
@@ -152,7 +152,7 @@ export function AgentPanel({ backend }: { backend: Backend }) {
                   ))}
                 </select>
                 <span className="g-chev" aria-hidden="true">
-                  <ChevronUpDownBoldDuotone size={16} />
+                  <ChevronUpDownLinear size={16} />
                 </span>
               </span>
             </div>
@@ -192,7 +192,7 @@ export function AgentPanel({ backend }: { backend: Backend }) {
                   </span>
                 ) : (
                   <button type="button" className="g-icon-b" data-danger="" aria-label={`Revoke the token for ${t.label}`} title="Revoke" onClick={() => setConfirming(t.id)}>
-                    <TrashBinMinimalisticBoldDuotone size={20} aria-hidden="true" />
+                    <TrashBinMinimalisticLinear size={20} aria-hidden="true" />
                   </button>
                 )}
               </li>
@@ -200,7 +200,7 @@ export function AgentPanel({ backend }: { backend: Backend }) {
           </ul>
         )}
         <a className="g-btn" data-size="sm" data-quiet="" href={agents.downloadUrl} download="garda-agent.mjs">
-          <DownloadMinimalisticBoldDuotone size={16} aria-hidden="true" />
+          <DownloadMinimalisticLinear size={16} aria-hidden="true" />
           Download the agent file
         </a>
       </section>

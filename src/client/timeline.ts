@@ -93,11 +93,13 @@ export function computeLayout(scan: ScanRecord): Layout {
   for (const [lane, steps] of byLane) {
     const sorted = [...steps].sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
     const count = sorted.length;
-    const width = Math.min(0.88, 0.2 + count * 0.02);
     const crowd = Math.min(1, count / 60);
+    // A small tree uses the whole width, each step over its own subtree. A crowded lane leans
+    // toward even spacing, so hundreds of checks do not pile up under a few busy parents.
+    const evenShare = Math.min(0.62, count / 80);
     sorted.forEach((step, i) => {
-      const even = count === 1 ? 0.5 : 0.5 - width / 2 + (i / (count - 1)) * width;
-      const x = count === 1 ? center(step.id) : even * 0.62 + center(step.id) * 0.38;
+      const even = count === 1 ? 0.5 : 0.06 + (i / (count - 1)) * 0.88;
+      const x = count === 1 ? center(step.id) : even * evenShare + center(step.id) * (1 - evenShare);
       // Crowded lanes spread vertically into a band, so hundreds of checks stay visible.
       const wobble = (unit(step.id + scan.id) - 0.5) * (0.16 + 0.5 * crowd);
       const y = (lane + 0.5 + (count > 6 ? wobble : 0)) / lanes;

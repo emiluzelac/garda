@@ -1,4 +1,4 @@
-import { CloseBoldDuotone } from '@emiluzelac/icona';
+import { CloseLinear } from '@emiluzelac/icona';
 import { type MouseEvent, type ReactNode, useEffect, useRef } from 'react';
 
 interface ModalProps {
@@ -51,7 +51,7 @@ export function CloseButton({ autoFocus = false }: { autoFocus?: boolean }) {
   return (
     <form method="dialog" className="g-x">
       <button type="submit" className="g-icon-b" aria-label="Close" title="Close" autoFocus={autoFocus}>
-        <CloseBoldDuotone size={20} aria-hidden="true" />
+        <CloseLinear size={20} aria-hidden="true" />
       </button>
     </form>
   );

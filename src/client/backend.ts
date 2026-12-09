@@ -1,3 +1,4 @@
+import { type PackageSuggestion, searchPackages } from '../core/packageSearch.ts';
 import { applyScanEvent, sanitizeScanRecord } from '../core/events.ts';
 import type { RunHooks, ScanRequest } from '../core/requests.ts';
 import { type AgentTokenSummary, type InventoryEntry, type ScanEvent, type ScanRecord, type ScanSummary, type SourceType, summarizeScan } from '../core/types.ts';
@@ -27,6 +28,8 @@ export interface Backend {
   remove(id: string): Promise<void>;
   importScan(raw: unknown): Promise<string>;
   subscribe(fn: (msg: LiveMessage) => void): () => void;
+  /** Package names matching what was typed, for the ecosystems with a public search. */
+  searchPackages(ecosystem: string, query: string, signal?: AbortSignal): Promise<PackageSuggestion[]>;
 }
 
 export class ApiError extends Error {
@@ -142,6 +145,8 @@ export function serverBackend(): Backend {
       await api(`/api/scans/${encodeURIComponent(id)}`, { method: 'DELETE' });
     },
     importScan: async (raw) => (await api<{ id: string }>('/api/scans/import', { method: 'POST', json: raw })).id,
+    searchPackages: async (ecosystem, query, signal) =>
+      (await api<{ packages: PackageSuggestion[] }>(`/api/packages/search?${new URLSearchParams({ ecosystem, q: query })}`, { signal })).packages,
     subscribe: (fn) => {
       listeners.add(fn);
       closed = false;
@@ -226,6 +231,7 @@ export function browserBackend(): Backend {
   return {
     mode: 'browser',
     supports: (type) => type !== 'web',
+    searchPackages: (ecosystem, query, signal) => searchPackages(ecosystem, query, signal),
     list: async () => {
       const db = await dbp;
       const all = (await request(db.transaction('summaries').objectStore('summaries').getAll())) as ScanSummary[];

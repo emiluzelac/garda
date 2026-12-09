@@ -22,7 +22,7 @@ the advisories come from [OSV.dev](https://osv.dev), [deps.dev](https://deps.dev
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
 | **Website**    | Resolves the host (refusing private, loopback and metadata addresses), follows redirects, and checks TLS (protocol, chain, name, expiry, legacy versions), HTTPS redirects, HSTS, Content-Security-Policy, framing, MIME sniffing, the referrer policy, cookie flags, CORS with credentials, and `security.txt` | Server                               |
 | **Lockfile**   | Reads a dependency file, resolves version ranges through deps.dev, and checks every package version against OSV.dev                                                                                                                                                                                             | Server or browser                    |
-| **Package**    | Lists every advisory on record for one package and marks those that affect a given version                                                                                                                                                                                                                      | Server or browser                    |
+| **Package**    | Suggests matching names as you type (npm, crates.io, NuGet, Packagist), lists every advisory on record for one package and marks those that affect a given version                                                                                                                                              | Server or browser                    |
 | **Repository** | Finds a public GitHub repository's dependency file, audits it like a lockfile, and checks for a security policy, update automation, a license and archived status                                                                                                                                               | Server or browser                    |
 | **Domain**     | Checks SPF, DMARC, MTA-STS, CAA and DNSSEC over DNS-over-HTTPS                                                                                                                                                                                                                                                  | Server or browser                    |
 | **Advisories** | Fetches the newest reviewed GitHub advisories and matches them against the packages your earlier scans found                                                                                                                                                                                                    | Server or browser                    |
@@ -125,7 +125,27 @@ npm run build:demo          # static files in dist/demo
 ```
 
 Serve `dist/demo` from any static host. `vercel.json` deploys it to Vercel with a
-Content-Security-Policy that lets the page reach only the advisory and DNS APIs it uses.
+Content-Security-Policy that lets the page reach only the advisory, DNS and package-search
+APIs it uses. A static host must answer `index.html` for the scan addresses below; `vercel.json`
+does.
+
+## Scan addresses
+
+A scan's address names what was scanned, never an internal id:
+
+| Scan       | Address                                              |
+| ---------- | ---------------------------------------------------- |
+| Package    | `/npm/@scope/name@1.2.3`, `/pypi/requests@2.32.3`, … |
+| Repository | `/github/owner/name`                                 |
+| Domain     | `/dns/example.com`                                   |
+| Website    | `/web/example.com/path`                              |
+| Lockfile   | `/lockfile/package-lock.json`                        |
+| Advisories | `/advisories`, `/advisories/npm`                     |
+| Machine    | `/machine/hostname`                                  |
+
+When the same thing was scanned more than once, the address alone opens the newest scan and
+`?run=1` the oldest. Scans stay where they ran (this browser, or your server), so an address
+opened anywhere else offers to run that scan there.
 
 ## Development
 

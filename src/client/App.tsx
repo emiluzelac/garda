@@ -1,15 +1,17 @@
 import {
-  AddCircleBoldDuotone,
-  ChevronUpDownBoldDuotone,
-  DownloadMinimalisticBoldDuotone,
-  LogoutBoldDuotone,
+  AddCircleLinear,
+  ChevronUpDownLinear,
+  DownloadMinimalisticLinear,
+  LogoutLinear,
   MonitorBoldDuotone,
   ServerBoldDuotone,
-  StopCircleBoldDuotone,
-  TrashBinMinimalisticBoldDuotone,
+  StopCircleLinear,
+  TrashBinMinimalisticLinear,
 } from '@emiluzelac/icona';
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { applyScanEvent } from '../core/events.ts';
+import type { ScanRequest } from '../core/requests.ts';
+import { describeAddress, downloadName, isAppPath, requestFromAddress, resolveAddress, scanAddress } from '../core/routes.ts';
 import { type Finding, type ScanRecord, type ScanSummary, summarizeScan } from '../core/types.ts';
 import { type Backend, browserBackend, detectMode, type LiveMessage, serverBackend, session, type SessionInfo } from './backend.ts';
 import { Canvas } from './components/Canvas.tsx';
@@ -176,11 +178,6 @@ function GateBrand() {
 
 // ---------------------------------------------------------------------------------------------
 
-function hashScanId(): string | null {
-  const m = /(?:^#|&)scan=([^&]+)/.exec(location.hash);
-  return m ? decodeURIComponent(m[1]) : null;
-}
-
 const TYPE_WORD: Record<ScanSummary['sourceType'], string> = {
   web: 'Website',
   dependencies: 'Dependencies',
@@ -199,7 +196,10 @@ function pickerLabel(s: ScanSummary): string {
 
 function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => void }) {
   const [summaries, setSummaries] = useState<ScanSummary[] | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(hashScanId);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** An address that names no scan here, kept as typed so it can offer to run that scan. */
+  const [unmatched, setUnmatched] = useState<string | null>(null);
+  const [scanNow, setScanNow] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const [scan, setScan] = useState<ScanRecord | null>(null);
   const [missing, setMissing] = useState(false);
   const [connection, setConnection] = useState<'live' | 'reconnecting'>('live');
@@ -216,6 +216,29 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
   const live = useRef(new Map<string, ScanRecord>());
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
+  const summariesRef = useRef(summaries);
+  summariesRef.current = summaries;
+  /** True when the next change of scan came from the person, so it gets its own history entry. */
+  const pushNext = useRef(false);
+
+  /** Points the explorer at the scan the address bar names. */
+  const followAddress = useCallback((list: ScanSummary[]) => {
+    const path = location.pathname;
+    if (path === '/' || !isAppPath(path)) {
+      setUnmatched(null);
+      setSelectedId(list[0]?.id ?? null);
+      return;
+    }
+    const hit = resolveAddress(path, location.search, list);
+    setUnmatched(hit ? null : path);
+    setSelectedId(hit?.id ?? null);
+  }, []);
+
+  const select = useCallback((id: string | null) => {
+    pushNext.current = true;
+    setUnmatched(null);
+    setSelectedId(id);
+  }, []);
 
   // The list, then the live stream.
   useEffect(() => {
@@ -225,7 +248,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
       .then((list) => {
         if (stop) return;
         setSummaries(list);
-        setSelectedId((cur) => cur ?? list[0]?.id ?? null);
+        followAddress(list);
       })
       .catch(() => !stop && setSummaries([]));
 
@@ -278,19 +301,17 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
       stop = true;
       unsubscribe();
     };
-  }, [backend]);
+  }, [backend, followAddress]);
 
-  // Load the selected scan; keep the address shareable.
+  // Load the selected scan.
   useEffect(() => {
     setDrawer(null);
     setSelectedStepId(null);
     setMissing(false);
     if (!selectedId) {
       setScan(null);
-      if (location.hash) history.replaceState(null, '', location.pathname + location.search);
       return;
     }
-    history.replaceState(null, '', `#scan=${encodeURIComponent(selectedId)}`);
     const running = live.current.get(selectedId);
     if (running) {
       setScan(running);
@@ -315,23 +336,45 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
 
   // Fall back to the newest scan when the selected one is gone.
   useEffect(() => {
-    if (!selectedId && summaries && summaries.length > 0) setSelectedId(summaries[0].id);
-  }, [selectedId, summaries]);
+    if (!selectedId && !unmatched && summaries && summaries.length > 0) setSelectedId(summaries[0].id);
+  }, [selectedId, unmatched, summaries]);
 
+  // The address names the scan on screen: /npm/express@5.1.0, and ?run=N for an earlier run.
   useEffect(() => {
-    const onHash = () => {
-      const id = hashScanId();
-      if (id && id !== selectedRef.current) setSelectedId(id);
+    if (!summaries || unmatched) return;
+    const current = selectedId ? summaries.find((s) => s.id === selectedId) : undefined;
+    if (selectedId && !current) return; // just started; its address follows once it is listed
+    const want = current ? scanAddress(current, summaries) : '/';
+    const push = pushNext.current;
+    pushNext.current = false;
+    // A new run of something already on screen keeps its address: the newest scan owns it.
+    if (want !== location.pathname + location.search) history[push ? 'pushState' : 'replaceState'](null, '', want);
+  }, [selectedId, unmatched, summaries]);
+
+  // Back and forward move between scans.
+  useEffect(() => {
+    const onPop = () => {
+      pushNext.current = false;
+      if (summariesRef.current) followAddress(summariesRef.current);
     };
-    addEventListener('hashchange', onHash);
-    return () => removeEventListener('hashchange', onHash);
-  }, []);
+    addEventListener('popstate', onPop);
+    return () => removeEventListener('popstate', onPop);
+  }, [followAddress]);
 
   useEffect(() => {
     document.title = scan ? `${scan.title} · Garda` : 'Garda';
   }, [scan]);
 
   const layout = useMemo(() => (scan ? computeLayout(scan) : null), [scan]);
+  /** What found each finding: the request or lookup its check hangs from. */
+  const stepLabel = useCallback(
+    (stepId: string) => {
+      const step = layout?.byId.get(stepId)?.step;
+      const parent = step?.parentId ? layout?.byId.get(step.parentId)?.step : undefined;
+      return parent?.label ?? null;
+    },
+    [layout]
+  );
   const playback = usePlayback(scan, reducedMotion);
   const snapshot = useMemo(() => (scan ? snapshotAt(scan, playback.playhead) : null), [scan, playback.playhead]);
 
@@ -340,6 +383,33 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
   const findings = useMemo(() => snapshot?.findings ?? [], [findingsKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const activityKey = snapshot ? `${scan?.id}:${snapshot.done}:${snapshot.running}:${snapshot.findings.length}:${scan?.steps.length}` : '';
   const activity = useMemo(() => (scan && snapshot ? activityAt(scan, snapshot.playheadMs, panes ? 60 : 40) : []), [activityKey, panes]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The rail's top finding (worst, then newest) or the one picked is drawn joined to its card.
+  const focusFinding = drawer?.kind === 'finding' ? (findings.find((f) => f.id === drawer.id) ?? null) : (findings[0] ?? null);
+  const connector = useRef<SVGSVGElement | null>(null);
+  const focusRef = useRef<{ id: string; on: boolean } | null>(null);
+  focusRef.current = focusFinding ? { id: focusFinding.id, on: panes && drawer === null } : null;
+  const onFocusPoint = useCallback((point: { x: number; y: number } | null) => {
+    const svg = connector.current;
+    if (!svg) return;
+    const focus = focusRef.current;
+    const card = point && focus?.on ? document.querySelector<HTMLElement>(`[data-finding="${CSS.escape(focus.id)}"]`) : null;
+    const box = card?.closest('.g-scroll')?.getBoundingClientRect();
+    const r = card?.getBoundingClientRect();
+    if (!point || !r || !box || r.top < box.top - 4 || r.top + 24 > box.bottom) {
+      svg.dataset.on = '';
+      return;
+    }
+    const x2 = r.left - 1;
+    const y2 = Math.min(r.bottom - 12, r.top + 22);
+    const dx = Math.max(40, x2 - point.x);
+    const d = `M ${point.x.toFixed(1)} ${point.y.toFixed(1)} C ${(point.x + dx * 0.55).toFixed(1)} ${point.y.toFixed(1)}, ${(x2 - dx * 0.45).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+    for (const path of svg.querySelectorAll('path')) path.setAttribute('d', d);
+    const dot = svg.querySelector('circle');
+    dot?.setAttribute('cx', x2.toFixed(1));
+    dot?.setAttribute('cy', y2.toFixed(1));
+    svg.dataset.on = 'true';
+  }, []);
 
   const openFinding = useCallback((f: Finding) => {
     setSelectedStepId(f.stepId);
@@ -355,17 +425,36 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
     [layout]
   );
 
-  const started = useCallback((id: string) => {
-    setNewOpen(false);
-    setSelectedId(id);
-  }, []);
+  const started = useCallback(
+    (id: string) => {
+      setNewOpen(false);
+      select(id);
+    },
+    [select]
+  );
+
+  const unmatchedRequest: ScanRequest | null = unmatched ? requestFromAddress(unmatched) : null;
+  const canScanNow = unmatchedRequest !== null && (unmatchedRequest.type !== 'web' || backend.mode === 'server');
+  const runUnmatched = async () => {
+    if (!unmatchedRequest) return;
+    setScanNow({ busy: true, error: null });
+    try {
+      const id = await backend.start(unmatchedRequest);
+      setScanNow({ busy: false, error: null });
+      pushNext.current = false;
+      setUnmatched(null);
+      setSelectedId(id);
+    } catch (err) {
+      setScanNow({ busy: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  };
 
   const download = () => {
     if (!scan) return;
     const blob = new Blob([JSON.stringify(scan, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `garda-${scan.id}.json`;
+    a.download = downloadName(scan);
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
@@ -376,6 +465,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
     try {
       await backend.remove(scan.id);
       setDeleting(null);
+      pushNext.current = false;
       setSelectedId(null);
     } catch (err) {
       setDeleting({ busy: false, error: err instanceof Error ? err.message : String(err) });
@@ -398,7 +488,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
                 id="g-scan-picker"
                 className="g-select"
                 value={selectedId ?? ''}
-                onChange={(e) => setSelectedId(e.currentTarget.value || null)}
+                onChange={(e) => select(e.currentTarget.value || null)}
                 disabled={!summaries || summaries.length === 0}
               >
                 {(!summaries || summaries.length === 0) && <option value="">No scans yet</option>}
@@ -409,12 +499,12 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
                 ))}
               </select>
               <span className="g-chev" aria-hidden="true">
-                <ChevronUpDownBoldDuotone size={16} />
+                <ChevronUpDownLinear size={16} />
               </span>
             </span>
           </div>
           <button type="button" className="g-btn" data-primary="" onClick={() => setNewOpen(true)}>
-            <AddCircleBoldDuotone size={20} aria-hidden="true" />
+            <AddCircleLinear size={20} aria-hidden="true" />
             New scan
           </button>
         </div>
@@ -436,7 +526,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
           </span>
           {onSignOut && (
             <button type="button" className="g-icon-b" aria-label="Sign out" title="Sign out" onClick={onSignOut}>
-              <LogoutBoldDuotone size={20} aria-hidden="true" />
+              <LogoutLinear size={20} aria-hidden="true" />
             </button>
           )}
         </div>
@@ -465,11 +555,11 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
               <span className="g-tools">
                 {running && (
                   <button type="button" className="g-icon-b" aria-label="Stop this scan" title="Stop" onClick={() => void backend.cancel(scan.id)}>
-                    <StopCircleBoldDuotone size={20} aria-hidden="true" />
+                    <StopCircleLinear size={20} aria-hidden="true" />
                   </button>
                 )}
                 <button type="button" className="g-icon-b" aria-label="Download this scan as JSON" title="Download JSON" onClick={download} disabled={running}>
-                  <DownloadMinimalisticBoldDuotone size={20} aria-hidden="true" />
+                  <DownloadMinimalisticLinear size={20} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -480,7 +570,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
                   onClick={() => setDeleting({ busy: false, error: null })}
                   disabled={running}
                 >
-                  <TrashBinMinimalisticBoldDuotone size={20} aria-hidden="true" />
+                  <TrashBinMinimalisticLinear size={20} aria-hidden="true" />
                 </button>
               </span>
             </header>
@@ -493,11 +583,28 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
               reducedMotion={reducedMotion}
               selectedStepId={selectedStepId}
               onSelectStep={openStep}
+              focusStepId={focusFinding?.stepId ?? null}
+              onFocusPoint={panes ? onFocusPoint : undefined}
             />
           </section>
           <PlaybackBar scan={scan} playback={playback} />
+          {panes && (
+            <svg ref={connector} className="g-connector" data-sev={focusFinding?.severity} aria-hidden="true">
+              <path className="g-connector-glow" />
+              <path className="g-connector-line" />
+              <circle r="3" />
+            </svg>
+          )}
           <aside className="g-rail">
-            <FindingsPanel findings={findings} total={scan.findings.length} panes={panes} selectedId={drawer?.kind === 'finding' ? drawer.id : null} onOpen={openFinding} />
+            <FindingsPanel
+              findings={findings}
+              total={scan.findings.length}
+              panes={panes}
+              selectedId={drawer?.kind === 'finding' ? drawer.id : null}
+              focusId={panes ? (focusFinding?.id ?? null) : null}
+              stepLabel={stepLabel}
+              onOpen={openFinding}
+            />
             <ActivityPanel items={activity} scan={scan} panes={panes} onOpenStep={openStep} />
           </aside>
         </>
@@ -506,6 +613,35 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
           <div className="g-empty">
             {summaries === null ? (
               <p>Loading scans…</p>
+            ) : unmatched ? (
+              <>
+                <Mark size={72} />
+                <h2 id="g-empty-h">No scan of {describeAddress(unmatched) ?? 'this address'} here yet</h2>
+                <p>
+                  {backend.mode === 'server'
+                    ? 'This server has not scanned it, or the scan was deleted.'
+                    : 'Scans stay in the browser that ran them, so an address from another browser opens empty here.'}
+                </p>
+                {scanNow.error && (
+                  <p className="g-error" role="alert">
+                    <StateIcon state="problem" size={16} />
+                    <span>{scanNow.error}</span>
+                  </p>
+                )}
+                <div className="g-empty-acts">
+                  {canScanNow && (
+                    <button type="button" className="g-btn" data-primary="" data-size="lg" onClick={() => void runUnmatched()} disabled={scanNow.busy}>
+                      <AddCircleLinear size={20} aria-hidden="true" />
+                      {scanNow.busy ? 'Starting…' : 'Scan it now'}
+                    </button>
+                  )}
+                  {summaries.length > 0 && (
+                    <button type="button" className="g-btn" data-size="lg" onClick={() => select(summaries[0].id)}>
+                      Show the newest scan
+                    </button>
+                  )}
+                </div>
+              </>
             ) : missing ? (
               <>
                 <h2 id="g-empty-h">That scan is not here</h2>
@@ -521,7 +657,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
                     : 'Scan a lockfile, a package, a GitHub repository or a domain’s DNS, right here in your browser. Nothing goes to a Garda server; every request is drawn as it happens.'}
                 </p>
                 <button type="button" className="g-btn" data-primary="" data-size="lg" onClick={() => setNewOpen(true)}>
-                  <AddCircleBoldDuotone size={20} aria-hidden="true" />
+                  <AddCircleLinear size={20} aria-hidden="true" />
                   New scan
                 </button>
               </>

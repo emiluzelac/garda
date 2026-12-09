@@ -5,6 +5,8 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { WebSocketServer, type WebSocket } from 'ws';
 import { ScanValidationError, sanitizeScanRecord } from '../core/events.ts';
 import { parseScanRequest, runPortableScan } from '../core/requests.ts';
+import { searchPackages } from '../core/packageSearch.ts';
+import { isAppPath } from '../core/routes.ts';
 import { ScanInputError } from '../core/scanners/dependencies.ts';
 import type { AgentTokenSummary } from '../core/types.ts';
 import {
@@ -221,6 +223,22 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
     res.setHeader('Set-Cookie', clearedSessionCookie(isSecure(req)));
     res.json({ signedIn: false });
   });
+
+  // --- package names as you type ------------------------------------------------------------
+
+  app.get(
+    '/api/packages/search',
+    authed,
+    asyncRoute(async (req, res) => {
+      const ecosystem = typeof req.query.ecosystem === 'string' ? req.query.ecosystem.slice(0, 20) : '';
+      const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 214) : '';
+      try {
+        res.json({ packages: await searchPackages(ecosystem, q) });
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'The registry did not answer.' });
+      }
+    })
+  );
 
   // --- scans -------------------------------------------------------------------------------
 
@@ -451,10 +469,11 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
         },
       })
     );
-    // Only page addresses get the app. A file that is not there (an old build's script, after an
-    // upgrade) is a 404, so the browser reports a missing file rather than a wrong content type.
+    // Only scan addresses get the app. Anything else, such as a file that is not there (an old
+    // build's script, after an upgrade), is a 404, so the browser reports a missing file rather
+    // than a wrong content type. Addresses can end in what looks like an extension (/dns/example.com).
     app.get('*', (req, res) => {
-      if (req.path.startsWith('/assets/') || path.extname(req.path) !== '') {
+      if (!isAppPath(req.path)) {
         res.status(404).type('text/plain').send('Not found');
         return;
       }
