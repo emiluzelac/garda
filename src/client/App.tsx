@@ -14,10 +14,11 @@ import { flushSync } from 'react-dom';
 import { applyScanEvent } from '../core/events.ts';
 import type { ScanRequest } from '../core/requests.ts';
 import { describeAddress, downloadName, isAppPath, requestFromAddress, resolveAddress, scanAddress } from '../core/routes.ts';
-import { DESCRIPTION, HOME_TITLE } from '../core/site.ts';
+import { AUTHOR, AUTHOR_URL, DESCRIPTION, HOME_TITLE, REPO_URL } from '../core/site.ts';
 import { type Finding, type ScanRecord, type ScanSummary, summarizeScan } from '../core/types.ts';
 import { type Backend, browserBackend, detectMode, type LiveMessage, serverBackend, session, type SessionInfo } from './backend.ts';
 import { Canvas } from './components/Canvas.tsx';
+import { GithubMark } from './GithubMark.tsx';
 import { Drawer, type DrawerTarget } from './components/Drawer.tsx';
 import { ConfirmDialog } from './components/Modal.tsx';
 import { NewScanDialog } from './components/NewScanDialog.tsx';
@@ -622,13 +623,13 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
           <Logo />
         </div>
         <div className="g-top-r">
-          <span className="g-mode">
+          <span className="g-mode" title={backend.mode === 'server' ? 'Self-hosted' : 'In this browser'}>
             {backend.mode === 'server' ? (
               <ServerBoldDuotone size={16} className="g-icon" aria-hidden="true" />
             ) : (
               <MonitorBoldDuotone size={16} className="g-icon" aria-hidden="true" />
             )}
-            {backend.mode === 'server' ? 'Self-hosted' : 'In this browser'}
+            <span className="g-mode-t">{backend.mode === 'server' ? 'Self-hosted' : 'In this browser'}</span>
           </span>
           {connection === 'live' ? <span className="g-live">● LIVE</span> : <span className="g-replay">RECONNECTING</span>}
           <span className="g-clock">
@@ -636,6 +637,9 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
           </span>
           <a className="g-icon-b" href="/docs" aria-label="Docs" title="Docs">
             <BookMinimalisticLinear size={20} aria-hidden="true" />
+          </a>
+          <a className="g-icon-b" href={REPO_URL} aria-label="Garda on GitHub" title="GitHub">
+            <GithubMark size={18} />
           </a>
           {onSignOut && (
             <button type="button" className="g-icon-b" aria-label="Sign out" title="Sign out" onClick={onSignOut}>
@@ -796,6 +800,9 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
           </div>
         </section>
       )}
+      <footer className="g-foot g-app-foot">
+        © <time dateTime={String(clock.getFullYear())}>{clock.getFullYear()}</time> <a href={REPO_URL}>Garda</a> · An <a href={AUTHOR_URL}>{AUTHOR}</a> watchtower · MIT License
+      </footer>
       <Drawer scan={scan} layout={layout} target={drawer} playheadMs={playback.playhead} docked={panes} onClose={closeDrawer} />
       <NewScanDialog open={newOpen} backend={backend} onClose={() => setNewOpen(false)} onStarted={started} />
       <ConfirmDialog

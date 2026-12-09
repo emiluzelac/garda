@@ -257,6 +257,26 @@ time {
   cursor: default;
 }
 
+/* The footer line, app and docs alike: small monospaced capitals, the pattern of Yoke's footer. */
+.g-foot {
+  margin: 0;
+  font-family: var(--g-font-num);
+  font-size: var(--g-fs-3xs);
+  line-height: 20px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--g-ink-2);
+}
+.g-foot a {
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--g-ink-2) 45%, transparent);
+}
+.g-foot a:hover {
+  color: var(--g-ink);
+  border-color: var(--g-ink);
+}
+
 code.g-code {
   font-family: var(--g-font-num);
   font-size: 0.86em;

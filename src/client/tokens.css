@@ -73,6 +73,7 @@
   --g-sev-low: #6cc6ff;
 
   /* type: Observe's eight sizes, nothing in between */
+  --g-fs-3xs: 11px;
   --g-fs-2xs: 12px;
   --g-fs-xs: 13px;
   --g-fs-sm: 15px;

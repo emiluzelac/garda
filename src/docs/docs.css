@@ -190,7 +190,13 @@ body.d {
   column-gap: 56px;
   max-width: 1440px;
   margin: 0 auto;
-  padding: var(--g-sp-8) var(--g-sp-5) 96px;
+  padding: var(--g-sp-8) var(--g-sp-5) 72px;
+}
+.d-foot {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: var(--g-sp-3) var(--g-sp-5) var(--g-sp-5);
+  border-top: 1px solid var(--g-line);
 }
 .d-side,
 .d-toc {
@@ -846,7 +852,10 @@ body.d {
     display: none;
   }
   .d-body {
-    padding: var(--g-sp-5) var(--g-sp-4) 72px;
+    padding: var(--g-sp-5) var(--g-sp-4) 56px;
+  }
+  .d-foot {
+    padding: var(--g-sp-3) var(--g-sp-4) var(--g-sp-4);
   }
   .d-title {
     font-size: var(--g-fs-xl);

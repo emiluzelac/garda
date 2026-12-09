@@ -1,7 +1,18 @@
 /**
- * What the docs pages do in the browser: copy buttons on code, "On this page" following the
- * reading position, the pages drawer on narrow screens, and search. Every page works without it.
+ * What the docs pages do in the browser: the footer's year, copy buttons on code, "On this page"
+ * following the reading position, the pages drawer on narrow screens, and search. Every page works
+ * without it.
  */
+
+// --------------------------------------------------------------------------- the footer's year
+// The page carries the year it was built in; the reader's clock says what year it is now.
+for (const year of document.querySelectorAll<HTMLTimeElement>('time[data-year]')) {
+  const now = String(new Date().getFullYear());
+  if (year.textContent !== now) {
+    year.textContent = now;
+    year.dateTime = now;
+  }
+}
 
 // --------------------------------------------------------------------------- copy buttons
 const timers = new WeakMap<HTMLElement, number>();

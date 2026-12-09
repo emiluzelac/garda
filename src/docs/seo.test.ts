@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { DESCRIPTION, REPO_URL, SITE_URL } from '../core/site.ts';
+import { AUTHOR, AUTHOR_URL, DESCRIPTION, REPO_URL, SITE_URL } from '../core/site.ts';
 import { allDocs, docPath } from './nav.ts';
+import { footer, pageBody } from './page.ts';
 import { absoluteMarkdown, COVER_TRACES, coverFor, coverPath, coverText, coverTrace, headTags, homeHead, llmsTxt, robotsTxt, scriptJson, sitemapXml } from './seo.ts';
 import { loadDocs, siteFiles } from './vitePlugin.ts';
 
@@ -145,4 +146,16 @@ test('a cover’s line is the first sentence, shortened at a parenthesis, then a
   const paren =
     'A repository scan reads a repository’s basics (a security policy, update automation, its license, whether it is archived) and audits the dependency file at its root, the same way a lockfile scan does.';
   assert.equal(coverText(paren), 'A repository scan reads a repository’s basics and audits the dependency file at its root, the same way a lockfile scan does.');
+});
+
+test('every docs page ends with the footer line, its year the build’s until the browser moves it on', () => {
+  const line = footer(2031);
+  assert.match(line, /^<footer class="g-foot d-foot">© <time data-year datetime="2031">2031<\/time> /);
+  assert.ok(line.includes(`<a href="${REPO_URL}">Garda</a> · An <a href="${AUTHOR_URL}">${AUTHOR}</a> watchtower · MIT License</footer>`));
+  assert.ok(footer().includes(`>${new Date().getFullYear()}</time>`));
+  const { docs } = real();
+  const written = new Set(docs.map((d) => d.file));
+  const icons = { menu: '', close: '', search: '', prev: '', next: '', external: '' };
+  for (const d of docs) assert.ok(pageBody(d, written, icons).includes('<footer class="g-foot d-foot">'), `${d.file} has no footer`);
+  assert.match(readFileSync(path.join(root, 'src/docs/docs.ts'), 'utf8'), /querySelectorAll<HTMLTimeElement>\('time\[data-year\]'\)/);
 });

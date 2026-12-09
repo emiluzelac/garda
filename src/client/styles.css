@@ -10,15 +10,16 @@
 /* ================= the app frame ================= */
 .g-app {
   min-height: 100dvh;
-  padding: 0 var(--g-sp-5) var(--g-sp-4);
+  padding: 0 var(--g-sp-5) var(--g-sp-1h);
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(360px, 440px);
-  grid-template-rows: 64px auto minmax(0, 1fr) auto;
+  grid-template-rows: 64px auto minmax(0, 1fr) auto auto;
   grid-template-areas:
     'top top'
     'kpi kpi'
     'hero rail'
-    'play rail';
+    'play rail'
+    'foot foot';
   column-gap: var(--g-sp-4);
   row-gap: var(--g-sp-3);
   background:
@@ -575,6 +576,11 @@
 .g-zoom button:focus-visible {
   outline: 2px solid var(--g-accent);
   outline-offset: -2px;
+}
+
+/* the footer line along the bottom edge: the panels' gap above it, a hair of padding below */
+.g-app-foot {
+  grid-area: foot;
 }
 
 /* the empty explorer takes the whole stage: there is no rail or playback beside it */
@@ -1586,8 +1592,8 @@
   .g-app {
     grid-template-columns: minmax(0, 1fr);
     /* spare height goes to the trace, never into the gaps above it */
-    grid-template-rows: auto auto minmax(auto, 1fr) auto auto;
-    grid-template-areas: 'top' 'kpi' 'hero' 'play' 'rail';
+    grid-template-rows: auto auto minmax(auto, 1fr) auto auto auto;
+    grid-template-areas: 'top' 'kpi' 'hero' 'play' 'rail' 'foot';
   }
   .g-hero {
     min-height: 560px;
@@ -1629,15 +1635,24 @@
   .g-picker {
     max-width: none;
   }
+  /* the mode shows as its icon beside the centered brand plate; the words stay for screen readers */
+  .g-mode-t {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
-@media (max-width: 999px) and (min-width: 761px) {
+@media (max-width: 999px) {
   .g-clock {
     display: none;
   }
 }
 @media (max-width: 760px) {
   .g-app {
-    padding: 0 var(--g-sp-3) var(--g-sp-3);
+    padding: 0 var(--g-sp-3) var(--g-sp-2);
     row-gap: var(--g-sp-2);
   }
   .g-top {

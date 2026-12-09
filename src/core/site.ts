@@ -16,3 +16,7 @@ export const SITE_URL = 'https://garda-seven.vercel.app';
 
 /** Where the repository's files are read on the web. */
 export const REPO_URL = 'https://github.com/emiluzelac/garda';
+
+/** Who makes Garda, for the footer line: "© 2026 Garda · An Emil Uzelac watchtower · MIT License". */
+export const AUTHOR = 'Emil Uzelac';
+export const AUTHOR_URL = 'https://github.com/emiluzelac';

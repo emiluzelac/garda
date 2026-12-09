@@ -10,6 +10,10 @@ Icons
   https://creativecommons.org/licenses/by/4.0/
   Changes: none to the artwork; the icons are drawn as React components.
 
+GitHub mark (src/client/GithubMark.tsx)
+  The mark-github icon from Octicons, Copyright (c) GitHub Inc., https://github.com/primer/octicons
+  MIT License. Used only for the link to Garda's repository on GitHub.
+
 Fonts (public/fonts)
   Manrope, Copyright 2019 The Manrope Project Authors (https://github.com/sharanda/manrope)
   Martian Mono, Copyright 2020 The Martian Mono Project Authors (https://github.com/evilmartians/mono)

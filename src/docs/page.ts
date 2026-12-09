@@ -1,4 +1,5 @@
 import { LOGO_HEIGHT, LOGO_MARK_Y, LOGO_WIDTH, MARK, WORDMARK } from '../client/brandPaths.ts';
+import { AUTHOR, AUTHOR_URL } from '../core/site.ts';
 import { allDocs, DOCS_NAV, docPath } from './nav.ts';
 import { REPO_URL, type RenderedDoc } from './render.ts';
 import { coverFor, headTags } from './seo.ts';
@@ -41,6 +42,14 @@ function navList(current: string, written: Set<string>): string {
 function tocList(doc: RenderedDoc): string {
   if (doc.toc.length < 2) return '';
   return `<ul>${doc.toc.map((t) => `<li data-depth="${t.depth}"><a href="#${t.id}">${escapeHtml(t.text)}</a></li>`).join('')}</ul>`;
+}
+
+/**
+ * The line at the foot of every page. The year is the build's; docs.ts moves it on in the browser,
+ * so a page built in December still reads right in January.
+ */
+export function footer(year = new Date().getFullYear()): string {
+  return `<footer class="g-foot d-foot">© <time data-year datetime="${year}">${year}</time> <a href="${REPO_URL}">Garda</a> · An <a href="${AUTHOR_URL}">${escapeHtml(AUTHOR)}</a> watchtower · MIT License</footer>`;
 }
 
 /** The whole <body> of a docs page. */
@@ -93,6 +102,7 @@ export function pageBody(doc: RenderedDoc, written: Set<string>, icons: ChromeIc
   </main>
   <aside class="d-toc" aria-label="On this page">${toc ? `<p class="d-toc-h">On this page</p><nav class="d-toc-n" aria-label="Sections on this page">${toc}</nav>` : ''}</aside>
 </div>
+${footer()}
 <dialog class="d-drawer" id="d-drawer" aria-label="Docs pages" closedby="any">
   <div class="d-drawer-sheet">
     <div class="d-drawer-h"><span class="d-drawer-t">Docs</span><button type="button" class="d-drawer-x g-btn" data-quiet data-size="sm" aria-label="Close the pages" autofocus>${icons.close}</button></div>
