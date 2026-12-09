@@ -22,7 +22,7 @@ import type { Plugin } from 'vite';
 import { allDocs, docPath } from './nav.ts';
 import { type ChromeIcons, pageHtml, searchIndex } from './page.ts';
 import { type ContentIcons, type RenderedDoc, renderDoc } from './render.ts';
-import { absoluteMarkdown, homeHead, llmsFullTxt, llmsTxt, markdownPath, robotsTxt, sitemapXml } from './seo.ts';
+import { absoluteMarkdown, coverFor, homeHead, llmsFullTxt, llmsTxt, markdownPath, robotsTxt, sitemapXml } from './seo.ts';
 
 type IconComponent = ComponentType<{ size?: number; className?: string; 'aria-hidden'?: boolean }>;
 const svg = (Icon: IconComponent, size: number) => renderToStaticMarkup(createElement(Icon, { size, className: 'g-icon', 'aria-hidden': true }));
@@ -124,7 +124,7 @@ export function gardaDocs(): Plugin {
       handler(html, ctx) {
         if (!ctx.filename.endsWith('index.html')) return html;
         if (!HEAD_MARK.test(html)) throw new Error('index.html has lost its <!-- garda:head --> mark.');
-        return html.replace(HEAD_MARK, homeHead());
+        return html.replace(HEAD_MARK, homeHead(coverFor()));
       },
     },
     configureServer(server) {

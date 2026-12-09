@@ -398,6 +398,24 @@ home page's title and the public site's address. Each build writes:
 
 `npm run dev` serves the same files, made from the current Markdown on each request.
 
+#### Social covers
+
+Each page's `og:image` is a 1200 by 630 cover in `public/covers/`: `home.png` for the app, and
+one per docs page at its address (`public/covers/docs/scans/domain.png`). A cover holds the page's
+title and first sentence beside the trace of a real scan: a scan page shows its own scan type, any
+other page the home cover's. `npm run covers` ([`scripts/covers.mts`](../scripts/covers.mts)) makes
+them all again. Run it after adding a page or changing a page's title or first sentence; a test
+fails while a page has no cover or a cover has no page. It drives the installed Google Chrome
+through `playwright-core` and downloads no browser; set `CHROME_PATH` to use another.
+
+The traces are screenshots of real scans' Trace panels, 1208 by 852 pixels (the panel in a 1100 by
+720 window at twice the pixel density), in `scripts/covers/traces/`: a Package scan of
+`lodash@4.17.15`, a Lockfile scan of Garda's own `package-lock.json`, a Repository scan of
+`emiluzelac/garda`, a Domain scan of `example.com` and an npm Advisories scan, all in the browser
+build; and, on a self-hosted server, a Website scan of the public site and a Machine scan of an
+empty container. To change one, save the same screenshot under the same name and run
+`npm run covers`.
+
 ### Previewing
 
 With `npm run dev` running, open `http://localhost:3000/docs`. Each request renders the page from

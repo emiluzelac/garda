@@ -134,6 +134,39 @@ export function absoluteMarkdown(file: string, source: string): string {
     .join('\n');
 }
 
+/** The scans whose traces the covers show, each captured from a real scan (scripts/covers/traces/). */
+export const COVER_TRACES = ['website', 'lockfile', 'package', 'repository', 'domain', 'advisories', 'machine'] as const;
+export type CoverTrace = (typeof COVER_TRACES)[number];
+
+/** Where a page's social cover is served: the home page's, or a docs page's beside its address. */
+export const coverPath = (file?: string) => (file ? `/covers${docPath(file)}.png` : '/covers/home.png');
+
+/** Which trace a page's cover shows: a scan page shows its own scan type, every other page the home cover's. */
+export function coverTrace(file?: string): CoverTrace {
+  const kind = /^scans\/([a-z]+)\.md$/.exec(file ?? '')?.[1];
+  return COVER_TRACES.find((t) => t === kind) ?? 'package';
+}
+
+/** A page's cover and the words that describe it. */
+export function coverFor(file?: string, title?: string): Cover {
+  const trace = `the trace of a real ${coverTrace(file)} scan`;
+  return { src: coverPath(file), alt: file ? `${title}, from the Garda docs, beside ${trace}` : `Garda, open-source security scanner, beside ${trace}` };
+}
+
+/**
+ * The line under a cover's title: the page's first sentence, shortened when long by dropping a
+ * parenthesis, then by ending at the first colon or semicolon, so it stays a sentence.
+ */
+export function coverText(description: string): string {
+  let s = firstSentence(description);
+  if (s.length > 170) s = s.replace(/\s*\([^)]*\)/g, '');
+  if (s.length > 170) {
+    const cut = s.search(/[:;]/);
+    if (cut > 40) s = `${s.slice(0, cut)}.`;
+  }
+  return s;
+}
+
 /** The first sentence of a page's description, for a one-line list entry. */
 function firstSentence(text: string): string {
   const m = /^(.{20,280}?[.!?])(\s|$)/.exec(text);
