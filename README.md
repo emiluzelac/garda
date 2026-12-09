@@ -178,6 +178,11 @@ the server, the browser build and the agent. `src/server` holds the HTTP API, st
 website scanner. `src/agent` holds the machine agent. `src/client` holds the explorer, and
 `src/docs` builds the pages in `docs/` into `/docs`. See [Development](docs/development.md).
 
+## Reporting a vulnerability
+
+Report it privately through GitHub's **Security** tab, not in a public issue. See
+[SECURITY.md](SECURITY.md).
+
 ## License
 
 Garda is released under the [MIT License](LICENSE). The icons are

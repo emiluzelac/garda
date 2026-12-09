@@ -302,6 +302,12 @@ machine can see a command's arguments in the process list. Give the agent an `ht
 address, so the token does not travel in the clear; setting `GARDA_PUBLIC_URL` puts that address
 in the file.
 
+## Reporting a vulnerability
+
+Report a vulnerability in Garda privately, through GitHub: open the **Security** tab of
+[emiluzelac/garda](https://github.com/emiluzelac/garda) and choose **Report a vulnerability**.
+Please do not open a public issue for it. [SECURITY.md](../SECURITY.md) has the details.
+
 ## Related
 
 - [Self-hosting](self-hosting.md): settings, the data directory and the reverse proxy.
