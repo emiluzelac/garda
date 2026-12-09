@@ -140,6 +140,7 @@ function SignIn({ info, onDone }: { info: SessionInfo; onDone: () => void }) {
               className="g-input"
               required
               minLength={setup ? 10 : 1}
+              maxLength={200}
               placeholder={setup ? 'Choose a passcode, 10 characters or more' : 'Passcode'}
               autoComplete={setup ? 'new-password' : 'current-password'}
               autoFocus={!setup}
@@ -150,7 +151,17 @@ function SignIn({ info, onDone }: { info: SessionInfo; onDone: () => void }) {
               <label htmlFor="g-confirm" className="g-sr">
                 The same passcode again
               </label>
-              <input id="g-confirm" name="confirm" type="password" className="g-input" required minLength={10} placeholder="The same passcode again" autoComplete="new-password" />
+              <input
+                id="g-confirm"
+                name="confirm"
+                type="password"
+                className="g-input"
+                required
+                minLength={10}
+                maxLength={200}
+                placeholder="The same passcode again"
+                autoComplete="new-password"
+              />
             </div>
           )}
           {error && (

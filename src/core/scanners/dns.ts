@@ -186,6 +186,9 @@ export async function scanDomain(input: DnsScanInput): Promise<ScanRecord> {
         if (rec.signal.aborted) throw err;
         return { Status: 2 };
       });
+    // Many answers are read only after others, and a stopped scan never reads them. Their
+    // rejection must not go unhandled: in Node that ends the process. Whoever reads one still sees it.
+    result.catch(() => undefined);
     return { step, result };
   };
   const answers = (r: DohResponse, type: string) => (r.Answer ?? []).filter((a) => a.type === TYPE_NUMBERS[type]);

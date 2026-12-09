@@ -25,6 +25,8 @@ interface Route {
   status: number;
   headers?: Record<string, string>;
   body?: string;
+  /** Never answers; the scan's `onHang` hook runs when the request arrives. */
+  hang?: boolean;
 }
 type Routes = (host: string, path: string, scheme: 'http' | 'https') => Route | undefined;
 
@@ -88,13 +90,14 @@ interface Scan {
   hits: string[];
 }
 
-async function scan(t: TestContext, url: string, routes: Routes, options: { refuseLegacyLocally?: boolean } = {}): Promise<Scan> {
+async function scan(t: TestContext, url: string, routes: Routes, options: { refuseLegacyLocally?: boolean; signal?: AbortSignal; onHang?: () => void } = {}): Promise<Scan> {
   assert.ok(CERT);
   const hits: string[] = [];
   const handler = (scheme: 'http' | 'https') => (req: http.IncomingMessage, res: http.ServerResponse) => {
     const host = (req.headers.host ?? '').replace(/:\d+$/, '');
     hits.push(`${scheme} ${host} ${req.url}`);
     const route = routes(host, req.url ?? '/', scheme) ?? { status: 404 };
+    if (route.hang) return options.onHang?.();
     res.writeHead(route.status, route.headers);
     res.end(route.body ?? '');
   };
@@ -131,7 +134,7 @@ async function scan(t: TestContext, url: string, routes: Routes, options: { refu
   t.mock.method(http, 'request', (o: http.RequestOptions, cb?: (res: http.IncomingMessage) => void) => realRequest({ ...o, ...local(o) }, cb));
 
   const events: ScanEvent[] = [];
-  const record = await runWebTargetAudit({ url, onEvent: (e) => events.push(e) });
+  const record = await runWebTargetAudit({ url, onEvent: (e) => events.push(e), signal: options.signal });
   return { record, events, hits };
 }
 
@@ -334,4 +337,36 @@ test('a TLS 1.0/1.1 handshake that times out is not a refusal', () => {
   assert.equal(serverRefusedLegacy('example.com refused that TLS version.'), true);
   assert.equal(serverRefusedLegacy('write EPROTO alert protocol version'), true);
   assert.equal(serverRefusedLegacy('The server closed the connection during the handshake.'), true);
+  // What a handshake failure alert is renamed to: the server refused every legacy handshake offered.
+  assert.equal(serverRefusedLegacy('The server and this scanner share no cipher.'), true);
+});
+
+test('a scan stopped during its first request fails with the reason it was stopped', withServers, async (t) => {
+  const controller = new AbortController();
+  const s = await scan(
+    t,
+    'https://example.com/',
+    site((_host, p, scheme) => (scheme === 'https' && p === '/' ? { status: 200, hang: true } : undefined)),
+    { signal: controller.signal, onHang: () => controller.abort(new Error('Canceled.')) }
+  );
+  assert.equal(s.record.status, 'failed');
+  assert.equal(s.record.error, 'Canceled.');
+  const get = s.record.steps.find((st) => st.label === 'GET https://example.com/');
+  assert.equal(get?.status, 'error');
+  assert.equal(get?.detail, 'Canceled.');
+});
+
+test('a scan stopped while it follows a redirect fails with the reason it was stopped', withServers, async (t) => {
+  const controller = new AbortController();
+  const s = await scan(
+    t,
+    'https://example.com/',
+    site((_host, p, scheme) =>
+      scheme !== 'https' ? undefined : p === '/' ? { status: 301, headers: { Location: '/next' } } : p === '/next' ? { status: 200, hang: true } : undefined
+    ),
+    { signal: controller.signal, onHang: () => controller.abort(new Error('The server is shutting down.')) }
+  );
+  assert.equal(s.record.status, 'failed');
+  assert.equal(s.record.error, 'The server is shutting down.');
+  assert.ok(!s.record.error?.includes('aborted'));
 });

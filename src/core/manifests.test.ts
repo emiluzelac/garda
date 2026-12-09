@@ -175,6 +175,56 @@ __metadata:
   assert.deepEqual(summary(parseManifest('yarn.lock', lock).packages), ['npm:lodash@4.17.21']);
 });
 
+test('yarn.lock v2+ (berry): only registry entries and patches of them are checked; git and tarball entries are not', () => {
+  const lock = `__metadata:
+  version: 8
+  cacheKey: 10c0
+
+"lodash@npm:^4.17.21":
+  version: 4.17.21
+  resolution: "lodash@npm:4.17.21"
+  languageName: node
+  linkType: hard
+
+"@acme/widgets@npm:^1.0.0":
+  version: 1.2.3
+  resolution: "@acme/widgets@npm:1.2.3"
+  languageName: node
+  linkType: hard
+
+"made-up-git@https://github.com/acme/made-up-git.git#commit=0123456789abcdef0123456789abcdef01234567":
+  version: 2.0.0
+  resolution: "made-up-git@https://github.com/acme/made-up-git.git#commit=0123456789abcdef0123456789abcdef01234567"
+  languageName: node
+  linkType: hard
+
+"made-up-ssh@git+ssh://git@github.com/acme/made-up-ssh.git#commit=abcdef":
+  version: 1.0.0
+  resolution: "made-up-ssh@git+ssh://git@github.com/acme/made-up-ssh.git#commit=abcdef"
+  languageName: node
+  linkType: hard
+
+"made-up-tarball@https://example.com/made-up-tarball-3.0.0.tgz":
+  version: 3.0.0
+  resolution: "made-up-tarball@https://example.com/made-up-tarball-3.0.0.tgz"
+  languageName: node
+  linkType: hard
+
+"resolve@patch:resolve@npm%3A^1.22.8#optional!builtin<compat/resolve>":
+  version: 1.22.8
+  resolution: "resolve@patch:resolve@npm%3A1.22.8#optional!builtin<compat/resolve>::version=1.22.8&hash=c3c19d"
+  languageName: node
+  linkType: hard
+
+"made-up-patched@patch:made-up-patched@https%3A//github.com/acme/made-up-patched.git%23commit=abcdef#./patches/fix.patch::locator=demo-app%40workspace%3A.":
+  version: 4.0.0
+  resolution: "made-up-patched@patch:made-up-patched@https%3A//github.com/acme/made-up-patched.git%23commit=abcdef#./patches/fix.patch::version=4.0.0&hash=123456&locator=demo-app%40workspace%3A."
+  languageName: node
+  linkType: hard
+`;
+  assert.deepEqual(summary(parseManifest('yarn.lock', lock).packages), ['npm:lodash@4.17.21', 'npm:@acme/widgets@1.2.3', 'npm:resolve@1.22.8']);
+});
+
 test('yarn.lock v1 and v2+: an alias is looked up under the real package name', () => {
   const v1 = `# yarn lockfile v1
 

@@ -109,3 +109,40 @@ test('the missing SECURITY.md fix asks for the file, which is what passes the ch
   const policy = scan.findings.find((f) => f.category === 'Disclosure policy');
   assert.match(policy?.remediation ?? '', /^Add SECURITY\.md that names a private way to report a vulnerability/);
 });
+
+test('a docs folder that cannot be listed leaves SECURITY.md not checked, never a finding', async (t) => {
+  stubFetch(t, (url) => {
+    if (url === 'https://api.github.com/repos/acme/made-up-widgets') return json(REPO);
+    if (url === 'https://api.github.com/repos/acme/made-up-widgets/contents') return json([{ name: 'docs', path: 'docs', type: 'dir' }]);
+    if (url === 'https://api.github.com/repos/acme/made-up-widgets/contents/.github') return json([]);
+    if (url === 'https://api.github.com/repos/acme/made-up-widgets/contents/docs') return json({ message: 'API rate limit exceeded' }, 403);
+    return undefined;
+  });
+  const scan = await scanGitHubRepository({ repository: 'acme/made-up-widgets', ranOn: 'server' });
+  assert.equal(scan.status, 'finished', scan.error);
+  assert.ok(!scan.findings.some((f) => f.category === 'Disclosure policy'));
+  const check = scan.checks.find((c) => c.category === 'Disclosure policy');
+  assert.equal(check?.name, 'SECURITY.md: not checked');
+  assert.equal(check?.status, 'not-checked');
+  assert.equal(
+    check?.note,
+    'There is none in the repository root or .github/, and the docs folder could not be read. GitHub refused the request: its limit for unauthenticated use is 60 requests an hour per address. Try again later, or set GITHUB_TOKEN on a self-hosted server.'
+  );
+  const docs = scan.steps.find((s) => s.label === 'The docs folder');
+  assert.equal(docs?.status, 'error');
+  assert.match(docs?.detail ?? '', /^GitHub refused the request/);
+});
+
+test('a docs folder that lists no SECURITY.md is still a finding', async (t) => {
+  stubFetch(t, (url) => {
+    if (url === 'https://api.github.com/repos/acme/made-up-widgets') return json(REPO);
+    if (url === 'https://api.github.com/repos/acme/made-up-widgets/contents') return json([{ name: 'docs', path: 'docs', type: 'dir' }]);
+    if (url === 'https://api.github.com/repos/acme/made-up-widgets/contents/.github') return json([]);
+    if (url === 'https://api.github.com/repos/acme/made-up-widgets/contents/docs') return json([{ name: 'index.md', path: 'docs/index.md', type: 'file' }]);
+    return undefined;
+  });
+  const scan = await scanGitHubRepository({ repository: 'acme/made-up-widgets', ranOn: 'server' });
+  assert.equal(scan.checks.find((c) => c.category === 'Disclosure policy')?.name, 'No SECURITY.md');
+  assert.ok(scan.findings.some((f) => f.category === 'Disclosure policy'));
+  assert.equal(scan.steps.find((s) => s.label === 'The docs folder')?.status, 'ok');
+});

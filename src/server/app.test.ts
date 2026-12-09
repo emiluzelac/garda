@@ -162,3 +162,45 @@ test('while shutting down, new scans are refused with 503', async (t) => {
   assert.deepEqual(await post(base, '/api/scans', { type: 'dns', domain: 'example.test' }, { cookie }), refused);
   assert.deepEqual(await post(base, '/api/agent/scans', { hostname: 'build-01' }, { Authorization: `Bearer ${token}` }), refused);
 });
+
+test('first setup names both passcode limits when a passcode is too short or too long', async (t) => {
+  const { garda, base } = await start(config(await tempDir(t), { envPasscode: null }));
+  t.after(() => garda.close());
+  const refused = { status: 400, body: { error: 'Choose a passcode of 10 to 200 characters.' } };
+  assert.deepEqual(await post(base, '/api/session/setup', { setupCode: garda.setupCode, passcode: 'too short' }), refused);
+  assert.deepEqual(await post(base, '/api/session/setup', { setupCode: garda.setupCode, passcode: 'x'.repeat(201) }), refused);
+  assert.equal((await post(base, '/api/session/setup', { setupCode: garda.setupCode, passcode: 'x'.repeat(200) })).status, 200);
+});
+
+test('a successful first setup does not count against the shared sign-in limit', async (t) => {
+  const { garda, base } = await start(config(await tempDir(t), { envPasscode: null, trustProxy: true }));
+  t.after(() => garda.close());
+  // 99 failed attempts, each from its own address, leave one before the shared limit of 100.
+  for (let i = 0; i < 99; i++) {
+    assert.equal((await post(base, '/api/session/setup', { setupCode: 'WRONG-CODE', passcode: PASSCODE }, { 'X-Forwarded-For': `10.0.${i >> 8}.${i & 255}` })).status, 401);
+  }
+  assert.equal((await post(base, '/api/session/setup', { setupCode: garda.setupCode, passcode: PASSCODE }, { 'X-Forwarded-For': '10.1.0.1' })).status, 200);
+  assert.equal((await post(base, '/api/session/login', { passcode: PASSCODE }, { 'X-Forwarded-For': '10.1.0.2' })).status, 200);
+});
+
+test('a refused agent scan leaves the token as it was: no last-seen change, no agents-changed', async (t) => {
+  const { garda, base } = await start(config(await tempDir(t)));
+  t.after(() => garda.close());
+  const { token } = await garda.store.createAgentToken('build', 'linux');
+  const auth = { Authorization: `Bearer ${token}` };
+  let changed = 0;
+  garda.jobs.subscribe((m) => {
+    if (m.type === 'agents-changed') changed += 1;
+  });
+  for (let i = 0; i < 3; i++) assert.equal((await post(base, '/api/agent/scans', { hostname: 'build-01' }, auth)).status, 201);
+  assert.equal(changed, 3);
+  const [before] = await garda.store.listAgentTokens();
+  assert.equal(before.lastHostname, 'build-01');
+
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal((await post(base, '/api/agent/scans', { hostname: 'other-host' }, auth)).status, 429);
+  const [after] = await garda.store.listAgentTokens();
+  assert.equal(after.lastHostname, 'build-01');
+  assert.equal(after.lastSeenIso, before.lastSeenIso);
+  assert.equal(changed, 3);
+});

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { applyScanEvent, sanitizeScanEvent, sanitizeScanRecord } from '../core/events.ts';
+import { stage } from '../core/trace.ts';
 import type { ScanEvent, ScanRecord, ScanSummary, SourceType } from '../core/types.ts';
 import { LimitError, type Store } from './store.ts';
 
@@ -20,7 +21,10 @@ interface Job {
 interface AgentSession {
   scanId: string;
   agentId: string;
-  record: ScanRecord | null;
+  /** A waiting record from the moment the scan is opened, so it shows as running and can be stopped; then the agent's own. */
+  record: ScanRecord;
+  /** True once the agent's begin event has arrived. */
+  begun: boolean;
   lastSeen: number;
 }
 
@@ -54,6 +58,8 @@ export class Jobs {
   private readonly stopped = new Map<string, { agentId: string; at: number }>();
   /** Scan records being written, which shutdown waits for. */
   private readonly writes = new Set<Promise<unknown>>();
+  /** Finished scans whose records are being written: no longer running, not yet in the store. */
+  private readonly saving = new Map<string, ScanRecord>();
   private closing = false;
   private readonly listeners = new Set<(msg: ServerMessage) => void>();
   private flushTimer: ReturnType<typeof setInterval>;
@@ -91,7 +97,7 @@ export class Jobs {
   }
 
   get(id: string): ScanRecord | null {
-    return this.jobs.get(id)?.record ?? this.agents.get(id)?.record ?? null;
+    return this.jobs.get(id)?.record ?? this.agents.get(id)?.record ?? this.saving.get(id) ?? null;
   }
 
   busy(): boolean {
@@ -138,9 +144,9 @@ export class Jobs {
     const done = run({ onEvent, signal: job.controller.signal })
       .then(async (scan) => {
         this.flushJob(job);
+        const saved = this.save(scan);
         this.jobs.delete(id);
-        const summary = await this.store.saveScan(scan);
-        this.broadcast({ type: 'scan-saved', summary });
+        this.broadcast({ type: 'scan-saved', summary: await saved });
       })
       .catch((err) => {
         this.jobs.delete(id);
@@ -153,11 +159,14 @@ export class Jobs {
 
   // --- agents --------------------------------------------------------------------------------
 
-  openAgentScan(agentId: string): string {
+  /** Opens a scan for an agent. It shows as running at once, so every scan that holds one of the token's three places can be seen and stopped. */
+  openAgentScan(agentId: string, hostname: string): string {
     const active = [...this.agents.values()].filter((s) => s.agentId === agentId).length;
     if (active >= 3) throw new LimitError('This agent token already has three scans running.', 429);
     const scanId = newScanId('agent');
-    this.agents.set(scanId, { scanId, agentId, record: null, lastSeen: Date.now() });
+    const record = waitingRecord(scanId, hostname);
+    this.agents.set(scanId, { scanId, agentId, record, begun: false, lastSeen: Date.now() });
+    this.broadcast({ type: 'scan-events', scanId, events: [{ type: 'begin', scan: record }] });
     return scanId;
   }
 
@@ -169,35 +178,43 @@ export class Jobs {
     const forced = { id: scanId, sourceType: 'agent' as const, ranOn: 'agent' as const };
     const accepted: ScanEvent[] = [];
     for (const raw of rawEvents.slice(0, 2000)) {
-      const stageCount = session.record?.stages.length ?? 12;
+      const stageCount = session.begun ? session.record.stages.length : 12;
       const event = sanitizeScanEvent(raw, stageCount, forced);
       if (!event) continue;
-      if (event.type !== 'begin' && !session.record) continue;
+      if (event.type !== 'begin' && !session.begun) continue;
       if (event.type === 'end') {
+        const saved = this.save(sanitizeScanRecord(event.scan, forced));
         this.agents.delete(scanId);
         if (accepted.length) this.broadcast({ type: 'scan-events', scanId, events: accepted });
-        const saved = this.store.saveScan(sanitizeScanRecord(event.scan, forced));
-        this.track(saved);
         this.broadcast({ type: 'scan-saved', summary: await saved });
         return 'accepted';
       }
-      session.record = applyScanEvent(session.record, event);
+      if (event.type === 'begin') session.begun = true;
+      session.record = applyScanEvent(session.record, event) ?? session.record;
       accepted.push(event);
     }
     if (accepted.length) this.broadcast({ type: 'scan-events', scanId, events: accepted });
     return 'accepted';
   }
 
-  /** Saves what an agent scan recorded so far as a failed scan with `error`. */
+  /** Saves what an agent scan recorded so far, even nothing, as a failed scan with `error`. */
   private closeAgentScan(session: AgentSession, error: string): void {
-    if (!session.record) return;
-    const failed = sanitizeScanRecord({ ...session.record, status: 'failed', error }, { id: session.scanId, sourceType: 'agent', ranOn: 'agent' });
-    this.track(
-      this.store
-        .saveScan(failed)
-        .then((summary) => this.broadcast({ type: 'scan-saved', summary }))
-        .catch((err) => console.error(`Scan ${session.scanId} could not be saved:`, err))
-    );
+    // Before its begin, the scan has lasted from its opening until now.
+    const durationMs = session.begun ? session.record.durationMs : Date.now() - Date.parse(session.record.startedAt);
+    const failed = sanitizeScanRecord({ ...session.record, durationMs, status: 'failed', error }, { id: session.scanId, sourceType: 'agent', ranOn: 'agent' });
+    this.save(failed)
+      .then((summary) => this.broadcast({ type: 'scan-saved', summary }))
+      .catch((err) => console.error(`Scan ${session.scanId} could not be saved:`, err));
+  }
+
+  /** Writes a finished scan's record. Until it is written, `get` still answers with it, so the scan never reads as missing. */
+  private save(scan: ScanRecord): Promise<ScanSummary> {
+    this.saving.set(scan.id, scan);
+    const write = this.store.saveScan(scan).finally(() => {
+      if (this.saving.get(scan.id) === scan) this.saving.delete(scan.id);
+    });
+    this.track(write);
+    return write;
   }
 
   private expireAgents(now = Date.now()): void {
@@ -230,11 +247,16 @@ export class Jobs {
 
   /**
    * Stops taking scans, aborts the running ones and waits up to `waitMs` for their records (each
-   * saved as failed, with what it recorded so far) to be written.
+   * saved as failed, with what it recorded so far) to be written. Open machine scans are saved the
+   * same way: their agents cannot report to a server that is gone.
    */
   async close(waitMs = 4000): Promise<void> {
     this.closing = true;
     for (const job of this.jobs.values()) job.controller.abort(new Error('The server is shutting down.'));
+    for (const session of [...this.agents.values()]) {
+      this.agents.delete(session.scanId);
+      this.closeAgentScan(session, 'The server is shutting down.');
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const limit = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, waitMs);
@@ -243,4 +265,24 @@ export class Jobs {
     clearTimeout(timer);
     clearInterval(this.flushTimer);
   }
+}
+
+/** What an agent scan shows from its opening until the agent's own begin event replaces it. */
+function waitingRecord(scanId: string, hostname: string): ScanRecord {
+  return sanitizeScanRecord(
+    {
+      schema: 2,
+      id: scanId,
+      title: hostname,
+      subtitle: 'Machine agent',
+      description: 'The agent opened this scan and has not sent its first results yet.',
+      startedAt: new Date().toISOString(),
+      durationMs: 0,
+      status: 'running',
+      stages: [stage(0, 'Scope', 'This machine')],
+      steps: [],
+      sourceTarget: hostname,
+    },
+    { id: scanId, sourceType: 'agent', ranOn: 'agent' }
+  );
 }

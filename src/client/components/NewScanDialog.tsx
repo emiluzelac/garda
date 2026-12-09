@@ -454,7 +454,7 @@ function NewScanBody({ backend, onClose, onStarted }: { backend: Backend; onClos
                 label="owner/name or a github.com address"
                 required
                 autoFocus
-                hint="Public repositories. Garda reads the settings, the top-level files and the dependency file at the root."
+                hint={`${server ? 'Public repositories, and private ones if this server has a GITHUB_TOKEN that can read them.' : 'Public repositories.'} Garda reads the settings, the top-level files and the dependency file at the root.`}
               />
             )}
             {kind === 'dns' && (

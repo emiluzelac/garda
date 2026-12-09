@@ -3,7 +3,7 @@ import { advisoryUrl, fixedVersions, osvQuery, type OsvVuln, preferredAlias, pub
 import { ScanRecorder, stage } from '../trace.ts';
 import type { RanOn, ScanEvent, ScanRecord, Step } from '../types.ts';
 import { DEPS_DEV_SYSTEM, type Ecosystem, ECOSYSTEMS } from '../versions.ts';
-import { ScanInputError } from './dependencies.ts';
+import { ScanInputError, sortVersions } from './dependencies.ts';
 
 export const PACKAGE_STAGES = [
   stage(0, 'Scope', 'The package and version under test'),
@@ -94,7 +94,7 @@ export async function scanPackage(input: PackageScanInput): Promise<ScanRecord> 
               description: (vuln.details || summary).slice(0, 900),
               evidence: `OSV.dev lists ${name}@${v} as affected by ${vuln.id}${alias !== vuln.id ? ` (${alias})` : ''}. Severity: ${rated.basis}.`,
               remediation: fixed.length
-                ? `Upgrade ${name} to ${fixed.slice(0, 3).join(' or ')} or later.`
+                ? `Upgrade ${name} to ${sortVersions(fixed).slice(0, 3).join(' or ')} or later.`
                 : `No fixed version is published for ${alias}. Read the advisory for workarounds, or replace the package.`,
               target: `${name}@${v}`,
               referenceId: alias,
@@ -121,7 +121,7 @@ export async function scanPackage(input: PackageScanInput): Promise<ScanRecord> 
         category: `${ecosystem} package`,
         target: `${name}@${v}`,
         status: 'passed',
-        note: fixed.length ? `Fixed in ${fixed.slice(0, 3).join(', ')}.` : 'It affects other versions only.',
+        note: fixed.length ? `Fixed in ${sortVersions(fixed).slice(0, 3).join(', ')}.` : 'It affects other versions only.',
       });
     }
     if (ordered.length === 0) {

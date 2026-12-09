@@ -140,6 +140,9 @@ function npmNameFromDescriptor(descriptor: string): string | null {
   return aliased ? aliased[1] : d.slice(0, at);
 }
 
+/** "name@npm:1.2.3", or "name@patch:name@npm%3A1.2.3#…" (a local patch of a registry package). */
+const YARN_REGISTRY_RESOLUTION = /^(?:@[^/@]+\/)?[^/@]+@(?:npm:|patch:.*npm%3A)/;
+
 function parseYarnLock(text: string): ParsedManifest {
   const packages: ManifestPackage[] = [];
   const lines = text.split(/\r?\n/);
@@ -147,8 +150,10 @@ function parseYarnLock(text: string): ParsedManifest {
   let version: string | null = null;
   let resolution = '';
   // Yarn 2+ writes `version` above `resolution`, so an entry is kept or skipped once its block ends.
+  // Its entries name where they came from: only the npm registry, or a patch of a registry package,
+  // has versions to look up; git, tarball, workspace and path entries do not. Yarn v1 has no resolution.
   const flush = () => {
-    if (currentName && version && !/@(workspace|link|portal|file|git|exec):/.test(resolution)) {
+    if (currentName && version && (!resolution || YARN_REGISTRY_RESOLUTION.test(resolution))) {
       packages.push({ ecosystem: 'npm', name: currentName, spec: exact(version) });
     }
     currentName = null;

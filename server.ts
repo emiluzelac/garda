@@ -63,6 +63,11 @@ async function main(): Promise<void> {
   process.on('SIGINT', stop);
 }
 
+// One scanner's forgotten promise must never take the server and every running scan down with it.
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled rejection; the server keeps running:', reason instanceof Error ? (reason.stack ?? reason.message) : reason);
+});
+
 main().catch((err) => {
   console.error('Garda could not start:', err instanceof Error ? err.message : err);
   process.exit(1);

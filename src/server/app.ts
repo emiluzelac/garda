@@ -186,12 +186,13 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
         return;
       }
       if (passcode.length < MIN_PASSCODE || passcode.length > MAX_PASSCODE) {
-        res.status(400).json({ error: `Choose a passcode of at least ${MIN_PASSCODE} characters.` });
+        res.status(400).json({ error: `Choose a passcode of ${MIN_PASSCODE} to ${MAX_PASSCODE} characters.` });
         return;
       }
       const gen = await store.setPasscodeHash(await hashPasscode(passcode));
       setupCode = null;
       loginLimiter.clear(ip);
+      globalLimiter.forgetOne('all');
       res.setHeader('Set-Cookie', sessionCookie(issueSession(sessionKey, gen), isSecure(req)));
       res.json({ signedIn: true });
     })
@@ -427,7 +428,7 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
     agentJson,
     asyncRoute(async (req, res) => {
       const host = typeof req.body?.hostname === 'string' ? req.body.hostname.slice(0, 128) : 'unknown host';
-      const agent = await store.authenticateAgent(bearer(req), host);
+      const agent = await store.authenticateAgent(bearer(req));
       if (!agent) {
         res.status(401).json({ error: 'Unknown or revoked agent token.' });
         return;
@@ -436,8 +437,11 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
         res.status(503).json({ error: SHUTTING_DOWN });
         return;
       }
+      const scanId = jobs.openAgentScan(agent.id, host);
+      // The token's last use and machine change only when a scan was opened, not when one was refused.
+      await store.authenticateAgent(bearer(req), host);
       jobs.broadcast({ type: 'agents-changed' });
-      res.status(201).json({ scanId: jobs.openAgentScan(agent.id) });
+      res.status(201).json({ scanId });
     })
   );
 

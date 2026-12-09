@@ -161,7 +161,8 @@ function StepBody({ scan, layout, step, playheadMs, titleId }: { scan: ScanRecor
           <p>{check.note}</p>
         </section>
       )}
-      {step.detail && (
+      {/* A check's step carries its note as its detail too; it is shown once, above. */}
+      {step.detail && step.detail !== check?.note && (
         <section>
           <h2>What happened</h2>
           <p>{step.detail}</p>

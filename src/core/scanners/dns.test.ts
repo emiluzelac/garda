@@ -215,3 +215,49 @@ test('a domain that does not exist fails the scan', async () => {
   assert.equal(s.status, 'failed');
   assert.match(s.error ?? '', /does not exist/);
 });
+
+/** Collects unhandled rejections while a test runs. */
+function unhandledRejections(t: { after: (fn: () => void) => void }): unknown[] {
+  const seen: unknown[] = [];
+  const listener = (reason: unknown) => seen.push(reason);
+  process.on('unhandledRejection', listener);
+  t.after(() => process.off('unhandledRejection', listener));
+  return seen;
+}
+
+test('a scan stopped while its lookups are in flight ends as canceled, and no lookup is left rejecting unhandled', async (t) => {
+  const unhandled = unhandledRejections(t);
+  // Every answer waits until the scan is stopped, then fails the way fetch does.
+  const stalled: Resolver = (_name, _type, { signal }) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  const controller = new AbortController();
+  const running = scanDomain({ domain: 'example.com', ranOn: 'server', signal: controller.signal, resolve: stalled });
+  await new Promise((r) => setTimeout(r, 10));
+  controller.abort(new Error('Canceled.'));
+  const s = await running;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(s.status, 'failed');
+  assert.equal(s.error, 'Canceled.');
+  assert.ok(s.steps.length > 10);
+  assert.ok(s.steps.every((step) => step.status !== 'running'));
+  assert.deepEqual(unhandled, []);
+});
+
+test('a scan stopped once its checks have started leaves no lookup rejecting unhandled', async (t) => {
+  const unhandled = unhandledRejections(t);
+  const answered = zone(healthy());
+  const controller = new AbortController();
+  // A, MX and TXT answer, so the checks start; every other lookup waits until the scan is stopped,
+  // including the TLS-RPT one no check has asked for yet.
+  const resolve: Resolver = (name, type, options) =>
+    name === 'example.com' && ['A', 'MX', 'TXT'].includes(type)
+      ? answered(name, type, options)
+      : new Promise((_resolve, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }));
+  const running = scanDomain({ domain: 'example.com', ranOn: 'server', signal: controller.signal, resolve });
+  await new Promise((r) => setTimeout(r, 30));
+  controller.abort(new Error('Canceled.'));
+  const s = await running;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(s.status, 'failed');
+  assert.equal(s.error, 'Canceled.');
+  assert.deepEqual(unhandled, []);
+});

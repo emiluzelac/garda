@@ -46,36 +46,43 @@ test('rejects requests that are not objects or name no known type', () => {
   rejects({ type: 'WEB', url: 'https://example.com' }, /Unknown scan type/);
 });
 
-test('rejects missing required fields and fields of the wrong type', () => {
-  rejects({ type: 'web' }, /Missing url/);
-  rejects({ type: 'web', url: '' }, /Missing url/);
-  rejects({ type: 'web', url: ['https://example.com'] }, /url must be text/);
-  rejects({ type: 'dependencies', content: '{}' }, /Missing filename/);
-  rejects({ type: 'dependencies', filename: 'package.json' }, /Missing content/);
-  rejects({ type: 'dependencies', filename: 'package.json', content: { a: 1 } }, /content must be text/);
-  rejects({ type: 'package', name: 'lodash' }, /Missing ecosystem/);
-  rejects({ type: 'package', ecosystem: 'npm' }, /Missing name/);
-  rejects({ type: 'package', ecosystem: 'npm', name: 'lodash', version: 4 }, /version must be text/);
-  rejects({ type: 'advisories', ecosystem: 7 }, /ecosystem must be text/);
-  rejects({ type: 'github' }, /Missing repository/);
-  rejects({ type: 'dns', domain: 12 }, /domain must be text/);
+test('rejects missing required fields and fields of the wrong type, in plain sentences', () => {
+  const said = (raw: unknown, message: string) =>
+    assert.throws(
+      () => parseScanRequest(raw),
+      (err: unknown) => err instanceof ScanInputError && err.message === message,
+      message
+    );
+  said({ type: 'web' }, 'Enter a URL.');
+  said({ type: 'web', url: '' }, 'Enter a URL.');
+  said({ type: 'web', url: ['https://example.com'] }, 'The URL must be text.');
+  said({ type: 'dependencies', content: '{}' }, 'Enter a file name.');
+  said({ type: 'dependencies', filename: 'package.json' }, 'The file is empty.');
+  said({ type: 'dependencies', filename: 'package.json', content: { a: 1 } }, 'The file must be text.');
+  said({ type: 'package', name: 'lodash' }, 'Choose an ecosystem.');
+  said({ type: 'package', ecosystem: 'npm' }, 'Enter a package name.');
+  said({ type: 'package', ecosystem: 'npm', name: 'lodash', version: 4 }, 'The version must be text.');
+  said({ type: 'advisories', ecosystem: 7 }, 'The ecosystem must be text.');
+  said({ type: 'github' }, 'Enter a GitHub repository.');
+  said({ type: 'dns' }, 'Enter a domain.');
+  said({ type: 'dns', domain: 12 }, 'The domain must be text.');
 });
 
-test('rejects over-long fields', () => {
-  rejects({ type: 'web', url: `https://example.com/${'a'.repeat(2048)}` }, /url is too long/);
-  rejects({ type: 'dependencies', filename: `${'a'.repeat(200)}.json`, content: '{}' }, /filename is too long/);
-  rejects({ type: 'package', ecosystem: 'x'.repeat(21), name: 'lodash' }, /ecosystem is too long/);
-  rejects({ type: 'package', ecosystem: 'npm', name: 'n'.repeat(215) }, /name is too long/);
-  rejects({ type: 'package', ecosystem: 'npm', name: 'lodash', version: '1'.repeat(101) }, /version is too long/);
-  rejects({ type: 'github', repository: 'a'.repeat(301) }, /repository is too long/);
-  rejects({ type: 'dns', domain: 'a'.repeat(301) }, /domain is too long/);
-  rejects({ type: 'advisories', ecosystem: 'y'.repeat(21) }, /ecosystem is too long/);
+test('rejects over-long fields, naming the field', () => {
+  rejects({ type: 'web', url: `https://example.com/${'a'.repeat(2048)}` }, /^The URL is too long\.$/);
+  rejects({ type: 'dependencies', filename: `${'a'.repeat(200)}.json`, content: '{}' }, /^The file name is too long\.$/);
+  rejects({ type: 'package', ecosystem: 'x'.repeat(21), name: 'lodash' }, /^The ecosystem is too long\.$/);
+  rejects({ type: 'package', ecosystem: 'npm', name: 'n'.repeat(215) }, /^The package name is too long\.$/);
+  rejects({ type: 'package', ecosystem: 'npm', name: 'lodash', version: '1'.repeat(101) }, /^The version is too long\.$/);
+  rejects({ type: 'github', repository: 'a'.repeat(301) }, /^The repository is too long\.$/);
+  rejects({ type: 'dns', domain: 'a'.repeat(301) }, /^The domain is too long\.$/);
+  rejects({ type: 'advisories', ecosystem: 'y'.repeat(21) }, /^The ecosystem is too long\.$/);
 });
 
 test('the upload limit is exactly MAX_UPLOAD_BYTES characters', () => {
   const atLimit = parseScanRequest({ type: 'dependencies', filename: 'package-lock.json', content: 'x'.repeat(MAX_UPLOAD_BYTES) });
   assert.equal(atLimit.type === 'dependencies' && atLimit.content.length, MAX_UPLOAD_BYTES);
-  rejects({ type: 'dependencies', filename: 'package-lock.json', content: 'x'.repeat(MAX_UPLOAD_BYTES + 1) }, /content is too long/);
+  rejects({ type: 'dependencies', filename: 'package-lock.json', content: 'x'.repeat(MAX_UPLOAD_BYTES + 1) }, /^The file is too large\.$/);
 });
 
 test('fields at their maximum length are accepted', () => {

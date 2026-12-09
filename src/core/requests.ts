@@ -17,14 +17,27 @@ export type ScanRequest =
   | { type: 'dns'; domain: string }
   | { type: 'advisories'; ecosystem?: string };
 
-function field(raw: Record<string, unknown>, key: string, max: number, required = true): string {
+/** How each field is named in the messages a person reads, and what to ask for when it is missing. */
+const FIELDS: Record<'url' | 'filename' | 'content' | 'ecosystem' | 'name' | 'version' | 'repository' | 'domain', { name: string; missing: string; tooLong?: string }> = {
+  url: { name: 'The URL', missing: 'Enter a URL.' },
+  filename: { name: 'The file name', missing: 'Enter a file name.' },
+  content: { name: 'The file', missing: 'The file is empty.', tooLong: 'The file is too large.' },
+  ecosystem: { name: 'The ecosystem', missing: 'Choose an ecosystem.' },
+  name: { name: 'The package name', missing: 'Enter a package name.' },
+  version: { name: 'The version', missing: 'Enter a version.' },
+  repository: { name: 'The repository', missing: 'Enter a GitHub repository.' },
+  domain: { name: 'The domain', missing: 'Enter a domain.' },
+};
+
+function field(raw: Record<string, unknown>, key: keyof typeof FIELDS, max: number, required = true): string {
   const v = raw[key];
+  const words = FIELDS[key];
   if (v === undefined || v === null || v === '') {
-    if (required) throw new ScanInputError(`Missing ${key}.`);
+    if (required) throw new ScanInputError(words.missing);
     return '';
   }
-  if (typeof v !== 'string') throw new ScanInputError(`${key} must be text.`);
-  if (v.length > max) throw new ScanInputError(`${key} is too long.`);
+  if (typeof v !== 'string') throw new ScanInputError(`${words.name} must be text.`);
+  if (v.length > max) throw new ScanInputError(words.tooLong ?? `${words.name} is too long.`);
   return v;
 }
 

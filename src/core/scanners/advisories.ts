@@ -1,9 +1,11 @@
+import semver from 'semver';
+
 import { fetchJson, mapLimit } from '../http.ts';
 import { rateAdvisory } from '../severity.ts';
 import { osvQueryBatch, osvVuln, type PackageQuery } from '../sources.ts';
 import { errorMessage, ScanRecorder, stage } from '../trace.ts';
 import type { InventoryEntry, RanOn, ScanEvent, ScanRecord, Step } from '../types.ts';
-import { type Ecosystem, ECOSYSTEMS } from '../versions.ts';
+import { comparePep440, type Ecosystem, ECOSYSTEMS, parsePep440 } from '../versions.ts';
 
 export const ADVISORY_STAGES = [
   stage(0, 'Scope', 'The newest reviewed advisories and your inventory'),
@@ -99,15 +101,22 @@ export async function scanAdvisoryFeed(input: AdvisoryScanInput): Promise<ScanRe
       const key = `${entry.ecosystem}|${entry.name.toLowerCase()}`;
       byPackage.set(key, [...(byPackage.get(key) ?? []), entry]);
     }
-    const candidates: Array<{ adv: GitHubAdvisory; entry: InventoryEntry }> = [];
+    // An advisory can list one package several times, once per affected version branch; each
+    // version you have is still one candidate, so it gets one check and at most one finding.
+    const byCandidate = new Map<string, { adv: GitHubAdvisory; entry: InventoryEntry }>();
     for (const adv of advisories) {
       for (const v of adv.vulnerabilities ?? []) {
         const eco = GHSA_ECOSYSTEM[v.package?.ecosystem ?? ''];
         const name = v.package?.name;
         if (!eco || !name) continue;
-        for (const entry of byPackage.get(`${eco}|${name.toLowerCase()}`) ?? []) candidates.push({ adv, entry });
+        for (const entry of byPackage.get(`${eco}|${name.toLowerCase()}`) ?? []) {
+          const key = `${adv.ghsa_id}|${entry.ecosystem}|${entry.name.toLowerCase()}|${entry.version}`;
+          const prev = byCandidate.get(key);
+          if (!prev || (prev.entry.basis !== 'exact' && entry.basis === 'exact')) byCandidate.set(key, { adv, entry });
+        }
       }
     }
+    const candidates = [...byCandidate.values()];
 
     // Ask OSV.dev which of those versions each advisory affects.
     const queries: PackageQuery[] = [];
@@ -205,9 +214,7 @@ export async function scanAdvisoryFeed(input: AdvisoryScanInput): Promise<ScanRe
         numericScore: adv.cvss?.score,
       });
       for (const hit of affected) {
-        const patched = adv.vulnerabilities?.find(
-          (v) => GHSA_ECOSYSTEM[v.package?.ecosystem ?? ''] === hit.entry.ecosystem && v.package?.name?.toLowerCase() === hit.entry.name.toLowerCase()
-        )?.first_patched_version;
+        const branch = branchOf(adv, hit.entry);
         rec.check({
           parent: matchStep,
           name: `${ref} affects ${hit.entry.name}@${hit.entry.version}`,
@@ -220,7 +227,11 @@ export async function scanAdvisoryFeed(input: AdvisoryScanInput): Promise<ScanRe
             category: `${hit.entry.ecosystem} dependency`,
             description: (adv.description ?? adv.summary).slice(0, 900),
             evidence: `Published ${adv.published_at.slice(0, 10)}. OSV.dev confirms ${hit.entry.name}@${hit.entry.version} (${hit.entry.basis === 'exact' ? 'an exact version from your scans' : `the ${hit.entry.basis} version a range of yours allows`}) is affected. Severity: ${rated.basis}.`,
-            remediation: patched ? `Upgrade ${hit.entry.name} to ${patched} or later.` : 'No patched version is published yet; read the advisory for workarounds.',
+            remediation: !branch
+              ? `Garda could not tell which of the advisory's version ranges ${hit.entry.name}@${hit.entry.version} is in, so its fixed version is unknown. Read the advisory for it.`
+              : branch.first_patched_version
+                ? `Upgrade ${hit.entry.name} to ${branch.first_patched_version} or later.`
+                : 'No patched version is published yet; read the advisory for workarounds.',
             target: `${hit.entry.name}@${hit.entry.version}`,
             referenceId: ref,
             referenceUrl: adv.html_url,
@@ -236,6 +247,65 @@ export async function scanAdvisoryFeed(input: AdvisoryScanInput): Promise<ScanRe
   } catch (err) {
     return rec.fail(err);
   }
+}
+
+type Vulnerability = NonNullable<GitHubAdvisory['vulnerabilities']>[number];
+
+/**
+ * The advisory's entry for the version branch `entry` is in. An advisory lists a package once per
+ * branch, each with its own fix; when Garda cannot tell which branch applies, it returns null.
+ */
+function branchOf(adv: GitHubAdvisory, entry: InventoryEntry): Vulnerability | null {
+  const mine = (adv.vulnerabilities ?? []).filter(
+    (v) => GHSA_ECOSYSTEM[v.package?.ecosystem ?? ''] === entry.ecosystem && v.package?.name?.toLowerCase() === entry.name.toLowerCase()
+  );
+  const ecosystem = entry.ecosystem as Ecosystem;
+  const open = mine.filter((v) => inGitHubRange(ecosystem, entry.version, v.vulnerable_version_range ?? '') !== false);
+  return open.find((v) => inGitHubRange(ecosystem, entry.version, v.vulnerable_version_range ?? '') === true) ?? (open.length === 1 ? open[0] : null);
+}
+
+/**
+ * Whether `version` is in a GitHub Advisory range such as ">= 2.0.0, < 2.0.5". Null when the range
+ * or the versions are not ones Garda can compare in that ecosystem.
+ */
+export function inGitHubRange(ecosystem: Ecosystem, version: string, range: string): boolean | null {
+  const clauses = range
+    .split(',')
+    .map((c) => c.trim())
+    .filter(Boolean);
+  if (clauses.length === 0) return null;
+  let unknown = false;
+  for (const clause of clauses) {
+    const m = /^(>=|<=|!=|=|>|<)\s*(\S+)$/.exec(clause);
+    const c = m ? compareVersions(ecosystem, version, m[2]) : null;
+    if (!m || c === null) {
+      unknown = true;
+      continue;
+    }
+    const op = m[1];
+    const holds = op === '>=' ? c >= 0 : op === '<=' ? c <= 0 : op === '>' ? c > 0 : op === '<' ? c < 0 : op === '=' ? c === 0 : c !== 0;
+    if (!holds) return false;
+  }
+  return unknown ? null : true;
+}
+
+/** Orders two versions of one ecosystem; null when either is not a version Garda can order there. */
+function compareVersions(ecosystem: Ecosystem, a: string, b: string): number | null {
+  if (ecosystem === 'PyPI') return parsePep440(a) && parsePep440(b) ? comparePep440(a, b) : null;
+  const x = semver.valid(a);
+  const y = semver.valid(b);
+  if (x && y) return semver.compare(x, y);
+  // Plain dotted numbers, as Maven, NuGet and RubyGems often use ("2.13.4.2").
+  if (/^\d+(\.\d+)*$/.test(a) && /^\d+(\.\d+)*$/.test(b)) {
+    const p = a.split('.').map(Number);
+    const q = b.split('.').map(Number);
+    for (let i = 0; i < Math.max(p.length, q.length); i++) {
+      const d = (p[i] ?? 0) - (q[i] ?? 0);
+      if (d !== 0) return d;
+    }
+    return 0;
+  }
+  return null;
 }
 
 function dedupeInventory(entries: InventoryEntry[]): InventoryEntry[] {

@@ -1,6 +1,6 @@
 import { fetchJson, fetchText, HttpError } from '../http.ts';
 import { ManifestError, parseManifest } from '../manifests.ts';
-import { ScanRecorder, stage } from '../trace.ts';
+import { errorMessage, ScanRecorder, stage } from '../trace.ts';
 import type { RanOn, ScanEvent, ScanRecord } from '../types.ts';
 import { auditPackages, ScanInputError } from './dependencies.ts';
 
@@ -109,35 +109,50 @@ export async function scanGitHubRepository(input: GitHubScanInput): Promise<Scan
     // A disclosure policy: GitHub honors SECURITY.md in the root, .github/ or docs/.
     let hasPolicy = files.has('security.md') || githubFiles.has('security.md');
     let policyParent = files.has('security.md') ? rootStep : dotGithubStep;
+    // A docs folder that could not be listed may hold the policy: that is unknown, not missing.
+    let docsUnread: string | null = null;
     if (!hasPolicy && files.has('docs')) {
       const docsStep = rec.step({ parent: root, stage: 1, kind: 'api', label: 'The docs folder', target: `api.github.com/repos/${slug}/contents/docs` });
-      const docs = await rec.track(
-        docsStep,
-        fetchJson<Listing>(api('/contents/docs'), { headers, signal: rec.signal }).catch(() => null)
-      );
-      hasPolicy = Boolean(docs?.some((f) => f.name.toLowerCase() === 'security.md'));
       policyParent = docsStep;
+      try {
+        const docs = await rec.track(docsStep, fetchJson<Listing>(api('/contents/docs'), { headers, signal: rec.signal }).catch(explain));
+        hasPolicy = Boolean(docs?.some((f) => f.name.toLowerCase() === 'security.md'));
+      } catch (err) {
+        if (rec.signal.aborted) throw err;
+        docsUnread = errorMessage(err);
+      }
     }
-    rec.check({
-      parent: policyParent,
-      name: hasPolicy ? 'SECURITY.md tells researchers how to report a vulnerability' : 'No SECURITY.md',
-      category: 'Disclosure policy',
-      target: `${repo.full_name}/SECURITY.md`,
-      status: hasPolicy ? 'passed' : 'failed',
-      finding: hasPolicy
-        ? undefined
-        : {
-            title: `${repo.full_name} has no security policy`,
-            severity: 'low',
-            category: 'Disclosure policy',
-            description: 'Without a SECURITY.md, people who find a vulnerability have no private way to report it and may open a public issue instead.',
-            evidence: 'No SECURITY.md in the repository root, .github/ or docs/.',
-            remediation:
-              'Add SECURITY.md that names a private way to report a vulnerability (an email address, or GitHub private vulnerability reporting) and the versions you support.',
-            target: `${repo.full_name}/SECURITY.md`,
-            referenceUrl: 'https://docs.github.com/code-security/getting-started/adding-a-security-policy-to-your-repository',
-          },
-    });
+    if (docsUnread !== null) {
+      rec.check({
+        parent: policyParent,
+        name: 'SECURITY.md: not checked',
+        category: 'Disclosure policy',
+        target: `${repo.full_name}/SECURITY.md`,
+        status: 'not-checked',
+        note: `There is none in the repository root or .github/, and the docs folder could not be read. ${docsUnread}`,
+      });
+    } else {
+      rec.check({
+        parent: policyParent,
+        name: hasPolicy ? 'SECURITY.md tells researchers how to report a vulnerability' : 'No SECURITY.md',
+        category: 'Disclosure policy',
+        target: `${repo.full_name}/SECURITY.md`,
+        status: hasPolicy ? 'passed' : 'failed',
+        finding: hasPolicy
+          ? undefined
+          : {
+              title: `${repo.full_name} has no security policy`,
+              severity: 'low',
+              category: 'Disclosure policy',
+              description: 'Without a SECURITY.md, people who find a vulnerability have no private way to report it and may open a public issue instead.',
+              evidence: 'No SECURITY.md in the repository root, .github/ or docs/.',
+              remediation:
+                'Add SECURITY.md that names a private way to report a vulnerability (an email address, or GitHub private vulnerability reporting) and the versions you support.',
+              target: `${repo.full_name}/SECURITY.md`,
+              referenceUrl: 'https://docs.github.com/code-security/getting-started/adding-a-security-policy-to-your-repository',
+            },
+      });
+    }
 
     const automation =
       githubFiles.has('dependabot.yml') ||

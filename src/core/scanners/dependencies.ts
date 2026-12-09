@@ -293,7 +293,8 @@ function fallbackLowest(ecosystem: Ecosystem, range: string): string | null {
   return null;
 }
 
-function sortVersions(versions: string[]): string[] {
+/** Distinct versions, lowest first when every one reads as a version, and at most four. */
+export function sortVersions(versions: string[]): string[] {
   const unique = [...new Set(versions)];
   return unique.every((v) => semver.valid(semver.coerce(v))) ? unique.sort((a, b) => semver.compare(semver.coerce(a)!, semver.coerce(b)!)).slice(0, 4) : unique.slice(0, 4);
 }

@@ -240,6 +240,24 @@ async function readFileStep(rec: ScanRecorder, parent: Step, file: string, label
   }
 }
 
+/**
+ * Debian and Ubuntu record a pending restart in /var/run/reboot-required, but only through a hook
+ * that writes it: update-notifier's script, or a kernel hook such as unattended-upgrades'.
+ */
+async function writesRebootRequired(): Promise<boolean> {
+  const notifier = await fs.access('/usr/share/update-notifier/notify-reboot-required').then(
+    () => true,
+    () => false
+  );
+  if (notifier) return true;
+  const hooks = await fs.readdir('/etc/kernel/postinst.d').catch(() => [] as string[]);
+  for (const name of hooks.slice(0, 50)) {
+    const text = await fs.readFile(path.join('/etc/kernel/postinst.d', name), 'utf8').catch(() => '');
+    if (text.includes('reboot-required')) return true;
+  }
+  return false;
+}
+
 async function checkFirewall(rec: ScanRecorder, parent: Step, hostname: string, platform: NodeJS.Platform): Promise<void> {
   const target = `${hostname} firewall`;
   if (platform === 'darwin') {
@@ -591,8 +609,18 @@ async function checkLinux(rec: ScanRecorder, parent: Step, hostname: string): Pr
         target: hostname,
       },
     });
-  } else if (!reboot.error || reboot.error === 'Not present.') {
-    rec.check({ parent: reboot.step, name: 'No restart pending for updates', category: 'Updates', target: hostname, status: 'passed' });
+  } else if (reboot.error === 'Not present.') {
+    // The file's absence means nothing unless something on this machine would have written it.
+    if (await writesRebootRequired()) rec.check({ parent: reboot.step, name: 'No restart pending for updates', category: 'Updates', target: hostname, status: 'passed' });
+    else
+      rec.check({
+        parent: reboot.step,
+        name: 'Updates waiting for a restart',
+        category: 'Updates',
+        target: hostname,
+        status: 'not-checked',
+        note: 'Nothing on this machine writes /var/run/reboot-required, so a pending restart cannot be seen. Debian and Ubuntu write it with update-notifier or unattended-upgrades.',
+      });
   }
   const apt = await readFileStep(rec, parent, '/etc/apt/apt.conf.d/20auto-upgrades', 'Automatic security updates (Debian, Ubuntu)');
   if (apt.text !== null) {

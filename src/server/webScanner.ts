@@ -2,7 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import tls from 'node:tls';
-import { errorMessage, ScanRecorder, stage } from '../core/trace.ts';
+import { abortReason, errorMessage, ScanRecorder, stage } from '../core/trace.ts';
 import type { ScanEvent, ScanRecord, Severity, Step } from '../core/types.ts';
 import { normalizeAndValidateTargetUrl, resolveSafeTargetUrl, type SafeResolvedTarget } from './ssrfGuard.ts';
 
@@ -76,7 +76,8 @@ function request(target: SafeResolvedTarget, signal: AbortSignal, opts: { path?:
       }
     );
     req.on('timeout', () => req.destroy(new Error('No answer within 8 s.')));
-    req.on('error', (err) => reject(new Error(friendlyNetError(err))));
+    // An aborted request fails with Node's "The operation was aborted"; the scan's own reason says why it stopped.
+    req.on('error', (err) => reject(signal.aborted ? abortReason(signal) : new Error(friendlyNetError(err))));
     req.end();
   });
 }
@@ -91,7 +92,7 @@ function handshake(target: SafeResolvedTarget, signal: AbortSignal, versions?: {
       rejectUnauthorized: false,
       ...(versions ? { minVersion: versions.min, maxVersion: versions.max, ciphers: 'DEFAULT:@SECLEVEL=0' } : { minVersion: 'TLSv1.2' }),
     });
-    const abort = () => socket.destroy(new Error('Canceled.'));
+    const abort = () => socket.destroy(abortReason(signal));
     signal.addEventListener('abort', abort, { once: true });
     socket.setTimeout(8000, () => socket.destroy(new Error('The TLS handshake did not finish within 8 s.')));
     socket.once('secureConnect', () => {
@@ -117,7 +118,11 @@ function handshake(target: SafeResolvedTarget, signal: AbortSignal, versions?: {
     socket.once('error', (err) => {
       signal.removeEventListener('abort', abort);
       reject(
-        isLocalTlsRefusal(err) ? new LocalTlsRefusal("Garda's TLS library on this server will not offer the TLS versions this handshake needs.") : new Error(friendlyNetError(err))
+        signal.aborted
+          ? abortReason(signal)
+          : isLocalTlsRefusal(err)
+            ? new LocalTlsRefusal("Garda's TLS library on this server will not offer the TLS versions this handshake needs.")
+            : new Error(friendlyNetError(err))
       );
     });
   });
@@ -125,11 +130,12 @@ function handshake(target: SafeResolvedTarget, signal: AbortSignal, versions?: {
 
 /**
  * Whether a failed TLS 1.0/1.1 handshake was the server saying no (an alert, a closed connection,
- * an unsupported version). A handshake that ran out of time says nothing about the server's versions.
+ * an unsupported version, a handshake failure alert read as "share no cipher"). A handshake that ran
+ * out of time says nothing about the server's versions.
  */
 export function serverRefusedLegacy(message: string): boolean {
   if (/did not finish within/i.test(message)) return false;
-  return /refused that TLS version|alert|handshake|closed the connection|unsupported/i.test(message);
+  return /refused that TLS version|alert|handshake|closed the connection|unsupported|share no cipher/i.test(message);
 }
 
 /** The handshake never reached the server: this machine's TLS library refused to offer the versions asked for. */
@@ -301,7 +307,7 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
     const secTxtP = fetchSecurityTxt(rec, target, secTxtStep);
     const corsP = settle(rec.track(corsStep, request(target, rec.signal, { headers: { Origin: 'https://garda-cors-check.invalid' } })));
     const alive = () => {
-      if (rec.signal.aborted) throw rec.signal.reason;
+      if (rec.signal.aborted) throw abortReason(rec.signal);
     };
 
     const h = page.headers;
@@ -800,7 +806,7 @@ export async function runWebTargetAudit(input: WebScanInput): Promise<ScanRecord
     rec.end(root, 'ok');
     return rec.finish();
   } catch (err) {
-    return rec.fail(err);
+    return rec.fail(rec.signal.aborted ? abortReason(rec.signal) : err);
   }
 }
 

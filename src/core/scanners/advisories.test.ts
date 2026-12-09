@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import type { InventoryEntry } from '../types.ts';
-import { scanAdvisoryFeed } from './advisories.ts';
+import { inGitHubRange, scanAdvisoryFeed } from './advisories.ts';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -109,4 +109,100 @@ test('the patched version comes from the entry for your package in its own ecosy
   const scan = await scanAdvisoryFeed({ inventory: INVENTORY, ranOn: 'server' });
   const finding = scan.findings.find((f) => f.referenceId === 'GHSA-cccc-cccc-cccc');
   assert.equal(finding?.remediation, 'Upgrade made-up-shared to 1.0.1 or later.');
+});
+
+/** One advisory that lists `name` once per version branch, each with its own fix. */
+function branchedFeed(ecosystem: string, name: string, branches: Array<{ range: string; patched: string | null }>) {
+  return [
+    {
+      ...advisory('GHSA-ffff-ffff-ffff', []),
+      vulnerabilities: branches.map((b) => ({ package: { ecosystem, name }, vulnerable_version_range: b.range, first_patched_version: b.patched })),
+    },
+  ];
+}
+
+function branchedRoutes(feed: unknown) {
+  return (url: string, body: unknown): Response | undefined => {
+    if (url.startsWith('https://api.github.com/advisories?')) return json(feed);
+    if (url === 'https://api.osv.dev/v1/querybatch') {
+      const queries = (body as { queries: unknown[] }).queries;
+      return json({ results: queries.map(() => ({ vulns: [{ id: 'GHSA-ffff-ffff-ffff' }] })) });
+    }
+    return undefined;
+  };
+}
+
+test('an advisory that lists a package once per branch gives one check and one finding per version', async (t) => {
+  stubFetch(
+    t,
+    branchedRoutes(
+      branchedFeed('npm', 'made-up-branches', [
+        { range: '>= 1.0.0, < 1.0.1', patched: '1.0.1' },
+        { range: '>= 2.0.0, < 2.0.3', patched: '2.0.3' },
+      ])
+    )
+  );
+  const inventory: InventoryEntry[] = [
+    { ecosystem: 'npm', name: 'made-up-branches', version: '2.0.0', basis: 'exact' },
+    { ecosystem: 'npm', name: 'made-up-branches', version: '1.0.0', basis: 'exact' },
+  ];
+  const scan = await scanAdvisoryFeed({ inventory, ranOn: 'server' });
+  assert.equal(scan.status, 'finished', scan.error);
+  assert.deepEqual(scan.checks.map((c) => c.name).sort(), ['GHSA-ffff-ffff-ffff affects made-up-branches@1.0.0', 'GHSA-ffff-ffff-ffff affects made-up-branches@2.0.0']);
+  assert.equal(scan.findings.length, 2);
+  // Each version is told the fix on its own branch, not the first one the advisory lists.
+  const fix = (version: string) => scan.findings.find((f) => f.target === `made-up-branches@${version}`)?.remediation;
+  assert.equal(fix('2.0.0'), 'Upgrade made-up-branches to 2.0.3 or later.');
+  assert.equal(fix('1.0.0'), 'Upgrade made-up-branches to 1.0.1 or later.');
+});
+
+test("when Garda cannot tell which branch a version is in, the fix is unknown rather than another branch's", async (t) => {
+  stubFetch(
+    t,
+    branchedRoutes(
+      branchedFeed('rubygems', 'made-up-gem', [
+        { range: '< 1.0.1', patched: '1.0.1' },
+        { range: '>= 2.0.0, < 2.0.3', patched: '2.0.3' },
+      ])
+    )
+  );
+  const scan = await scanAdvisoryFeed({ inventory: [{ ecosystem: 'RubyGems', name: 'made-up-gem', version: '2.0.0.beta1', basis: 'exact' }], ranOn: 'server' });
+  assert.equal(scan.status, 'finished', scan.error);
+  assert.equal(scan.findings.length, 1);
+  assert.equal(
+    scan.findings[0].remediation,
+    "Garda could not tell which of the advisory's version ranges made-up-gem@2.0.0.beta1 is in, so its fixed version is unknown. Read the advisory for it."
+  );
+});
+
+test('a branch with no fix yet says so', async (t) => {
+  stubFetch(
+    t,
+    branchedRoutes(
+      branchedFeed('npm', 'made-up-branches', [
+        { range: '< 1.0.1', patched: '1.0.1' },
+        { range: '>= 2.0.0', patched: null },
+      ])
+    )
+  );
+  const scan = await scanAdvisoryFeed({ inventory: [{ ecosystem: 'npm', name: 'made-up-branches', version: '2.1.0', basis: 'exact' }], ranOn: 'server' });
+  assert.equal(scan.findings[0]?.remediation, 'No patched version is published yet; read the advisory for workarounds.');
+});
+
+test('GitHub advisory ranges are read in each ecosystem', () => {
+  assert.equal(inGitHubRange('npm', '2.0.0', '>= 2.0.0, < 2.0.3'), true);
+  assert.equal(inGitHubRange('npm', '2.0.3', '>= 2.0.0, < 2.0.3'), false);
+  assert.equal(inGitHubRange('npm', '1.0.0-beta.1', '< 1.0.0'), true);
+  assert.equal(inGitHubRange('Go', 'v0.16.0', '< 0.17.0'), true);
+  assert.equal(inGitHubRange('crates.io', '0.3.2', '= 0.3.2'), true);
+  assert.equal(inGitHubRange('PyPI', '2.0rc1', '>= 2.0a1, < 2.0'), true);
+  assert.equal(inGitHubRange('PyPI', '2.0', '>= 2.0a1, < 2.0'), false);
+  assert.equal(inGitHubRange('Maven', '2.13.4.2', '>= 2.13.0, < 2.13.4.2'), false);
+  assert.equal(inGitHubRange('Maven', '2.13.4.1', '>= 2.13.0, < 2.13.4.2'), true);
+  assert.equal(inGitHubRange('NuGet', '5.0.0', '!= 5.0.0'), false);
+  // A clause it cannot read leaves the answer open, unless another clause already rules the version out.
+  assert.equal(inGitHubRange('Maven', '1.0.0.RELEASE', '< 1.0.1'), null);
+  assert.equal(inGitHubRange('npm', '3.0.0', 'between 1 and 2, < 2.0.0'), false);
+  assert.equal(inGitHubRange('npm', '1.5.0', 'between 1 and 2, < 2.0.0'), null);
+  assert.equal(inGitHubRange('npm', '1.0.0', ''), null);
 });
