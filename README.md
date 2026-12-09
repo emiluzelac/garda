@@ -7,6 +7,8 @@
 
 <p align="center">A security scanner that shows its work.</p>
 
+<p align="center"><a href="https://garda-seven.vercel.app">Try it in your browser</a> · <a href="https://garda-seven.vercel.app/docs">Docs</a></p>
+
 Garda checks websites, dependency files, packages, repositories, domains and machines. You can
 replay every scan as a trace: each DNS lookup, request, handshake, command and advisory query
 it made, in order and timed, with the finding it led to. A finding is never a bare verdict. Open
@@ -21,8 +23,8 @@ the advisories come from [OSV.dev](https://osv.dev) and the
 
 The guides and the reference are in [`docs/`](docs/README.md): getting started, reading a scan,
 a page for each scan type, self-hosting, security and privacy, the scan file format, the server
-API, troubleshooting and development. A running Garda serves the same pages at `/docs`, for
-example `https://garda.example.com/docs`.
+API, troubleshooting and development. A running Garda serves the same pages at `/docs`, as
+[garda-seven.vercel.app/docs](https://garda-seven.vercel.app/docs) does.
 
 ## What it scans
 
@@ -182,6 +184,16 @@ website scanner. `src/agent` holds the machine agent. `src/client` holds the exp
 
 Report it privately through GitHub's **Security** tab, not in a public issue. See
 [SECURITY.md](SECURITY.md).
+
+## Where this lives
+
+This repository is developed in a private Forgejo and mirrored here: every commit
+and tag on GitHub arrives from there. Issues and pull requests are welcome on
+GitHub; an accepted change is applied on Forgejo and comes back through the mirror,
+so nothing is merged here directly.
+
+CI runs from `.forgejo/workflows/`. The browser build at
+[garda-seven.vercel.app](https://garda-seven.vercel.app) is deployed to Vercel from `main`.
 
 ## License
 
