@@ -18,6 +18,7 @@ import { scanPath } from '../core/routes.ts';
 import { auditPackages } from '../core/scanners/dependencies.ts';
 import { abortReason, ScanRecorder, stage } from '../core/trace.ts';
 import type { InventoryEntry, ScanRecord, Severity, Step } from '../core/types.ts';
+import { findDependencyFiles } from './depfiles.ts';
 import { isLoopback, type Listener, parseListeners } from './listeners.ts';
 import { api, type Connection, Uploader } from './upload.ts';
 
@@ -707,71 +708,6 @@ async function checkWindows(rec: ScanRecorder, parent: Step, hostname: string): 
 // Dependency files
 // ----------------------------------------------------------------------------------------------
 
-const SKIP_DIRS = new Set([
-  'node_modules',
-  '.git',
-  'vendor',
-  'target',
-  'dist',
-  'build',
-  '.venv',
-  'venv',
-  '__pycache__',
-  '.next',
-  '.cache',
-  'coverage',
-  '.tox',
-  '.terraform',
-  'Library',
-]);
-const DEP_FILES = new Set([
-  'package-lock.json',
-  'npm-shrinkwrap.json',
-  'yarn.lock',
-  'pnpm-lock.yaml',
-  'bun.lock',
-  'package.json',
-  'Pipfile.lock',
-  'poetry.lock',
-  'uv.lock',
-  'go.mod',
-  'Cargo.lock',
-  'Cargo.toml',
-  'Gemfile.lock',
-  'composer.lock',
-]);
-const NPM_LOCKS = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock'];
-
-export async function findDependencyFiles(root: string, maxDepth = 4, maxFiles = 25): Promise<{ files: string[]; truncated: boolean }> {
-  const found: string[] = [];
-  let visited = 0;
-  let truncated = false;
-  async function walk(dir: string, depth: number): Promise<void> {
-    if (found.length >= maxFiles || visited > 20_000) {
-      truncated = true;
-      return;
-    }
-    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-    visited += entries.length;
-    const names = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
-    for (const name of [...names].sort()) {
-      const isReq = /^requirements[\w.-]*\.(txt|in)$/i.test(name);
-      if (!DEP_FILES.has(name) && !isReq) continue;
-      // A lockfile pins what the manifest beside it only allows.
-      if (name === 'package.json' && NPM_LOCKS.some((l) => names.has(l))) continue;
-      if (name === 'Cargo.toml' && names.has('Cargo.lock')) continue;
-      if (found.length < maxFiles) found.push(path.join(dir, name));
-      else truncated = true;
-    }
-    if (depth >= maxDepth) return;
-    for (const e of entries) {
-      if (e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIRS.has(e.name)) await walk(path.join(dir, e.name), depth + 1);
-    }
-  }
-  await walk(root, 0);
-  return { files: found, truncated };
-}
-
 async function auditDirectory(rec: ScanRecorder, parent: Step, dir: string): Promise<InventoryEntry[]> {
   const walkStep = rec.step({
     parent,
@@ -780,8 +716,9 @@ async function auditDirectory(rec: ScanRecorder, parent: Step, dir: string): Pro
     label: `Look for dependency files under ${dir}`,
     detail: 'Four folders deep; node_modules, .git, vendor and build output skipped',
   });
-  const { files, truncated } = await findDependencyFiles(dir);
-  rec.end(walkStep, 'ok', { detail: `${files.length} found${truncated ? ' (stopped at the limit)' : ''}` });
+  const { files, truncated, covered } = await findDependencyFiles(dir);
+  const coveredNote = covered > 0 ? `; ${covered} package.json ${covered === 1 ? 'file' : 'files'} covered by a workspace lockfile` : '';
+  rec.end(walkStep, 'ok', { detail: `${files.length} found${truncated ? ' (stopped at the limit)' : ''}${coveredNote}` });
   if (files.length === 0) {
     rec.check({
       parent: walkStep,

@@ -342,7 +342,9 @@ sudo dpkg-reconfigure -plow unattended-upgrades
 ### Dependencies
 
 The agent looks for dependency files under `--dir`, down to four folders below it, and audits up
-to 25 of them. It skips folders whose names start with a dot and these:
+to 100 of them. It searches level by level, the folders nearest `--dir` first, so a deep folder
+with a great many entries cannot keep it from the files near the top. It skips folders whose names
+start with a dot and these:
 
 ```text
 node_modules, .git, vendor, target, dist, build, .venv, venv, __pycache__, .next, .cache,
@@ -354,6 +356,13 @@ It reads `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yam
 `uv.lock`, `go.mod`, `Cargo.lock`, `Cargo.toml`, `Gemfile.lock` and `composer.lock`. Where a
 folder holds both, it reads the lockfile and skips the manifest: `package.json` beside an npm,
 pnpm, Yarn or Bun lockfile, `Cargo.toml` beside `Cargo.lock`. Files over 8 MB are skipped.
+
+A workspace counts as one project. When a folder holds an npm, pnpm, Yarn or Bun lockfile and
+names its members (`packages:` in `pnpm-workspace.yaml`, or `workspaces` in its `package.json`),
+the agent skips each member's own `package.json`: the lockfile at the top pins what the member
+installs, and the member's ranges alone would be judged as if nothing pinned them. The search's
+step counts them: "4 found; 9 package.json files covered by a workspace lockfile". A
+`package.json` under that folder that is not a member is still read.
 
 Each file gets the same checks as a [lockfile scan](lockfile.md), and each finding's evidence names
 the file, relative to `--dir`.
@@ -368,7 +377,7 @@ the file, relative to `--dir`.
 | No dependency files under the folder                                    | Not checked                            |
 
 The search's step says how many files it found ("3 found"), with "(stopped at the limit)" when it
-reached 25 files or 20,000 folder entries. Symbolic links inside the folder are not followed. A
+reached 100 files or 200,000 folder entries. Symbolic links inside the folder are not followed. A
 file the agent cannot read gives no checks; its Parse step says why, for example "Larger than
 8 MB; skipped." The check "Dependencies: no dependency files found" comes
 with the note "Pass --dir to point the agent at a project."
@@ -431,7 +440,7 @@ revoke the token when the machine no longer needs it.
 - Linux disk encryption: LUKS only. Windows: drive C: only.
 - Linux updates: the Debian and Ubuntu files above only.
 - Windows firewall: the profile states are read from English output only.
-- Dependency files: four folders deep, 25 files, 20,000 folder entries, 8 MB a file. SBOM files
+- Dependency files: four folders deep, 100 files, 200,000 folder entries, 8 MB a file. SBOM files
   are not read; scan them with a [lockfile scan](lockfile.md).
 - Each command has 8 seconds and 4 MB of output. The whole scan stops after 5 minutes, failed,
   with "The scan stopped at its 300 s time limit."
