@@ -9,7 +9,8 @@ export type ServerMessage =
   | { type: 'scan-events'; scanId: string; events: ScanEvent[] }
   | { type: 'scan-saved'; summary: ScanSummary }
   | { type: 'scan-deleted'; scanId: string }
-  | { type: 'agents-changed' };
+  | { type: 'agents-changed' }
+  | { type: 'accepted-changed' };
 
 interface Job {
   id: string;

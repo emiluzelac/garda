@@ -1,4 +1,5 @@
 import { PauseLinear, PlayLinear, RestartLinear } from '@emiluzelac/icona';
+import type { AcceptedFinding } from '../../core/accepted.ts';
 import { type CSSProperties, type KeyboardEvent, memo, useEffect, useMemo, useRef, useState } from 'react';
 import { type Check, type CheckStatus, type Finding, type ScanRecord, SEVERITIES, type Severity } from '../../core/types.ts';
 import type { Playback } from '../hooks.ts';
@@ -15,9 +16,16 @@ function findingsState(sev: Record<Severity, number>, finished: boolean): State 
   return finished ? 'ok' : undefined;
 }
 
-export function Kpis({ scan, snapshot }: { scan: ScanRecord; snapshot: Snapshot }) {
+/** The findings still open up to the playhead, and how many more are accepted. */
+export interface OpenTally {
+  severity: Record<Severity, number>;
+  count: number;
+  accepted: number;
+}
+
+export function Kpis({ scan, snapshot, open }: { scan: ScanRecord; snapshot: Snapshot; open: OpenTally }) {
   const atEnd = snapshot.playheadMs >= scan.durationMs && scan.status !== 'running';
-  const fState = findingsState(snapshot.severity, atEnd);
+  const fState = findingsState(open.severity, atEnd);
   const c = snapshot.checks;
   // A failed check is as serious as what it found, so the tile takes the findings' state.
   const cState: State | undefined = c.failed > 0 ? fState : atEnd && c.total > 0 && c.passed === c.total ? 'ok' : undefined;
@@ -58,17 +66,23 @@ export function Kpis({ scan, snapshot }: { scan: ScanRecord; snapshot: Snapshot 
         <span className="g-kpi-l">Findings</span>
         <span className="g-kpi-v">
           <span className="g-kpi-n" data-state={fState}>
-            {snapshot.findings.length}
+            {open.count}
           </span>
+          {open.accepted > 0 && <span className="g-kpi-u">open</span>}
         </span>
         <span className="g-sevs">
           {SEVERITIES.map((s) => (
-            <span key={s} className="g-sev" data-sev={s} data-n={snapshot.severity[s] > 0 ? 1 : 0}>
+            <span key={s} className="g-sev" data-sev={s} data-n={open.severity[s] > 0 ? 1 : 0}>
               <SeverityIcon severity={s} size={12} />
-              <span className="g-num">{snapshot.severity[s]}</span>
+              <span className="g-num">{open.severity[s]}</span>
               <span className="g-sr">{SEVERITY_WORD[s].toLowerCase()}</span>
             </span>
           ))}
+          {open.accepted > 0 && (
+            <span className="g-sev g-sev-acc">
+              <span className="g-num">{open.accepted}</span> accepted
+            </span>
+          )}
         </span>
       </div>
     </section>
@@ -79,6 +93,7 @@ const PAGE = 8;
 
 export const FindingsPanel = memo(function FindingsPanel({
   findings,
+  accepted,
   total,
   panes,
   selectedId,
@@ -90,6 +105,8 @@ export const FindingsPanel = memo(function FindingsPanel({
 }: {
   /** Findings up to the playhead, in `order`. */
   findings: Finding[];
+  /** The ones among them someone accepted, by finding id: listed apart and not counted as open. */
+  accepted: ReadonlyMap<string, AcceptedFinding>;
   /** All findings in the scan. */
   total: number;
   /** Newest first while the scan plays out, worst first once it has ended. */
@@ -104,7 +121,7 @@ export const FindingsPanel = memo(function FindingsPanel({
   /** The step behind the card under the pointer or focus, or null when there is none. */
   onHover: (stepId: string | null) => void;
 }) {
-  const [filter, setFilter] = useState<Severity | null>(null);
+  const [filter, setFilter] = useState<Severity | 'accepted' | null>(null);
   // Said once when the replay ends and the list becomes the report, not on every finding.
   const [announce, setAnnounce] = useState('');
   const firstOrder = useRef(true);
@@ -116,12 +133,18 @@ export const FindingsPanel = memo(function FindingsPanel({
     setAnnounce(order === 'worst' ? 'The replay has ended. Findings are listed worst first.' : 'Findings are listed newest first while the replay runs.');
   }, [order]);
   const [shown, setShown] = useState(PAGE);
+  const open = useMemo(() => findings.filter((f) => !accepted.has(f.id)), [findings, accepted]);
+  const lived = useMemo(() => findings.filter((f) => accepted.has(f.id)), [findings, accepted]);
   const counts = useMemo(() => {
     const c: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
-    for (const f of findings) c[f.severity] += 1;
+    for (const f of open) c[f.severity] += 1;
     return c;
-  }, [findings]);
-  const list = filter ? findings.filter((f) => f.severity === filter) : findings;
+  }, [open]);
+  // The last accepted finding reopened: there is no Accepted list to stay on.
+  useEffect(() => {
+    if (filter === 'accepted' && lived.length === 0) setFilter(null);
+  }, [filter, lived.length]);
+  const list = filter === 'accepted' ? lived : filter ? open.filter((f) => f.severity === filter) : open;
   const visible = panes ? list : list.slice(0, shown);
   const worst = SEVERITIES.find((s) => counts[s] > 0);
   const state: State | undefined = worst === 'critical' || worst === 'high' ? 'problem' : worst ? 'watch' : undefined;
@@ -134,16 +157,16 @@ export const FindingsPanel = memo(function FindingsPanel({
           Findings
         </h2>
         <span className="g-role">
-          {findings.length < total ? `${findings.length} of ${total} so far` : `${total} in this scan`}
-          {findings.length > 1 && <span className="g-dim"> · {order === 'found' ? 'newest first' : 'worst first'}</span>}
+          {findings.length < total ? `${findings.length} of ${total} so far` : lived.length > 0 ? `${open.length} open · ${lived.length} accepted` : `${total} in this scan`}
+          {list.length > 1 && <span className="g-dim"> · {order === 'found' ? 'newest first' : 'worst first'}</span>}
         </span>
         <span className="g-sr" role="status">
           {announce}
         </span>
       </header>
-      <div className="g-filters" role="group" aria-label="Filter findings by severity">
+      <div className="g-filters" data-accepted={lived.length > 0 || undefined} role="group" aria-label="Filter findings by severity">
         <button type="button" className="g-chip" aria-pressed={filter === null} onClick={() => setFilter(null)}>
-          All <span className="g-num g-dim">{findings.length}</span>
+          {lived.length > 0 ? 'Open' : 'All'} <span className="g-num g-dim">{open.length}</span>
         </button>
         {SEVERITIES.map((s) => (
           <button
@@ -161,10 +184,21 @@ export const FindingsPanel = memo(function FindingsPanel({
             <span className="g-chip-w">{s[0].toUpperCase() + s.slice(1)}</span> <span className="g-num g-dim">{counts[s]}</span>
           </button>
         ))}
+        {lived.length > 0 && (
+          <button type="button" className="g-chip g-chip-acc" aria-pressed={filter === 'accepted'} onClick={() => setFilter(filter === 'accepted' ? null : 'accepted')}>
+            Accepted <span className="g-num g-dim">{lived.length}</span>
+          </button>
+        )}
       </div>
       <div className={panes ? 'g-scroll' : undefined}>
         {list.length === 0 ? (
-          <p className="g-note">{total === 0 ? 'Nothing found. Every check that ran is in the trace.' : 'None yet at this point in the replay.'}</p>
+          <p className="g-note">
+            {total === 0
+              ? 'Nothing found. Every check that ran is in the trace.'
+              : lived.length > 0 && findings.length === total
+                ? `Nothing open. ${lived.length === 1 ? 'The one finding here was accepted' : `All ${lived.length} findings here were accepted`}; ${lived.length === 1 ? 'it is' : 'they are'} under Accepted, with the reason.`
+                : 'None yet at this point in the replay.'}
+          </p>
         ) : (
           <ul className="g-list" data-findings-list="" onMouseLeave={() => onHover(null)}>
             {visible.map((f) => (
@@ -176,6 +210,7 @@ export const FindingsPanel = memo(function FindingsPanel({
                   data-step={f.stepId}
                   data-sev={f.severity}
                   data-focus={focusId === f.id || undefined}
+                  data-accepted={accepted.has(f.id) || undefined}
                   aria-current={selectedId === f.id ? 'true' : undefined}
                   onClick={() => onOpen(f)}
                   onMouseEnter={() => onHover(f.stepId)}
@@ -192,7 +227,8 @@ export const FindingsPanel = memo(function FindingsPanel({
                     {f.confidence === 'likely' && <span className="g-likely">likely</span>}
                     <span className="g-num">T+{formatMs(f.atMs)}</span>
                   </span>
-                  {stepLabel(f.stepId) && (
+                  {accepted.has(f.id) && <span className="g-row-why">Accepted: {accepted.get(f.id)?.reason}</span>}
+                  {!accepted.has(f.id) && stepLabel(f.stepId) && (
                     <span className="g-row-by">
                       <span className="g-row-dia" aria-hidden="true" />
                       found by <Rich text={stepLabel(f.stepId) ?? ''} />

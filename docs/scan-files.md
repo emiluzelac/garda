@@ -362,6 +362,7 @@ data/
   workspace.json     the passcode hash, the session generation and agent tokens (hashed)
   session.key        the key that signs session cookies
   index.json         the scan list
+  accepted.json      the accepted findings, each with its reason
   scans/
     dns-mxfn9uh8-5f3c9e21.json
     pkg-mxfnc8o6-0b7d44a9.json

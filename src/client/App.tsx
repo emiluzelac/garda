@@ -15,7 +15,8 @@ import { applyScanEvent } from '../core/events.ts';
 import type { ScanRequest } from '../core/requests.ts';
 import { describeAddress, downloadName, isAppPath, requestFromAddress, resolveAddress, scanAddress } from '../core/routes.ts';
 import { AUTHOR, AUTHOR_URL, DESCRIPTION, HOME_TITLE, REPO_URL } from '../core/site.ts';
-import { type Finding, type ScanRecord, type ScanSummary, summarizeScan } from '../core/types.ts';
+import { type Finding, type ScanRecord, type ScanSummary, type Severity, summarizeScan } from '../core/types.ts';
+import { type AcceptedFinding, acceptedIn } from '../core/accepted.ts';
 import { type Backend, browserBackend, detectMode, type LiveMessage, serverBackend, session, type SessionInfo } from './backend.ts';
 import { Canvas } from './components/Canvas.tsx';
 import { GithubMark } from './GithubMark.tsx';
@@ -230,6 +231,8 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
   /** The rail lists findings as they are found while a scan plays out, and worst first once it has ended. */
   const [order, setOrder] = useState<'found' | 'worst'>('worst');
   const [deleting, setDeleting] = useState<{ busy: boolean; error: string | null } | null>(null);
+  /** Every finding someone accepted, here or in an earlier scan of the same thing. */
+  const [accepted, setAccepted] = useState<AcceptedFinding[]>([]);
 
   const reducedMotion = useReducedMotion();
   const panes = useMedia('(min-width: 1100px) and (min-height: 700px)');
@@ -285,8 +288,20 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
         return [summary, ...rest].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
       });
 
+    const loadAccepted = () =>
+      backend.accepted().then(
+        (list) => {
+          if (!stop) setAccepted(list);
+        },
+        () => undefined // the findings then read as open, which is the safe way to be wrong
+      );
+    void loadAccepted();
+
     const unsubscribe = backend.subscribe((msg: LiveMessage) => {
       switch (msg.type) {
+        case 'accepted-changed':
+          void loadAccepted();
+          break;
         case 'connection':
           setConnection(msg.state);
           break;
@@ -427,6 +442,18 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
   const activity = useMemo(() => (scan && snapshot ? activityAt(scan, snapshot.playheadMs, panes ? 60 : 40) : []), [activityKey, panes]); // eslint-disable-line react-hooks/exhaustive-deps
   const checksKey = snapshot ? `${scan?.id}:${snapshot.checks.passed}:${snapshot.checks.failed}:${snapshot.checks.notChecked}:${scan?.checks.length}` : '';
   const checksReached = useMemo(() => (scan && snapshot ? scan.checks.filter((c) => c.atMs <= snapshot.playheadMs) : []), [checksKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const acceptedHere = useMemo(() => (scan ? acceptedIn(scan, accepted) : new Map<string, AcceptedFinding>()), [scan, accepted]);
+  /** What is still open up to the playhead: an accepted finding is listed, not counted. */
+  const open = useMemo(() => {
+    const severity: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
+    let acceptedCount = 0;
+    for (const f of findings) {
+      if (acceptedHere.has(f.id)) acceptedCount += 1;
+      else severity[f.severity] += 1;
+    }
+    return { severity, count: findings.length - acceptedCount, accepted: acceptedCount };
+  }, [findings, acceptedHere]);
 
   const running = scan?.status === 'running';
   /** The scan is playing out: live, or a replay short of its end. The line into the rail runs only then. */
@@ -584,7 +611,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
     }
   };
 
-  const heroState = snapshot && (snapshot.severity.critical + snapshot.severity.high > 0 ? 'problem' : snapshot.severity.medium > 0 ? 'watch' : undefined);
+  const heroState = snapshot && (open.severity.critical + open.severity.high > 0 ? 'problem' : open.severity.medium > 0 ? 'watch' : undefined);
 
   return (
     <div className="g-app">
@@ -651,7 +678,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
 
       {scan && snapshot && layout ? (
         <>
-          <Kpis scan={scan} snapshot={snapshot} />
+          <Kpis scan={scan} snapshot={snapshot} open={open} />
           <section className="g-panel g-hero" data-state={heroState} aria-labelledby="g-hero-h">
             <header className="g-panel-h">
               <span className="g-pnum">01</span>
@@ -721,6 +748,7 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
           <aside className="g-rail">
             <FindingsPanel
               findings={listed}
+              accepted={acceptedHere}
               total={scan.findings.length}
               order={order}
               panes={panes}
@@ -803,7 +831,18 @@ function Explorer({ backend, onSignOut }: { backend: Backend; onSignOut?: () => 
       <footer className="g-foot g-app-foot">
         © <time dateTime={String(clock.getFullYear())}>{clock.getFullYear()}</time> <a href={REPO_URL}>Garda</a> · An <a href={AUTHOR_URL}>{AUTHOR}</a> watchtower · MIT License
       </footer>
-      <Drawer scan={scan} layout={layout} target={drawer} playheadMs={playback.playhead} docked={panes} onClose={closeDrawer} />
+      <Drawer
+        scan={scan}
+        layout={layout}
+        target={drawer}
+        playheadMs={playback.playhead}
+        docked={panes}
+        onClose={closeDrawer}
+        accepted={acceptedHere}
+        canDecide={Boolean(scan) && scan?.status !== 'running' && !live.current.has(scan?.id ?? '')}
+        onAccept={(findingId, reason) => (scan ? backend.accept(scan.id, findingId, reason) : Promise.resolve())}
+        onReopen={(key) => backend.reopen(key)}
+      />
       <NewScanDialog open={newOpen} backend={backend} onClose={() => setNewOpen(false)} onStarted={started} />
       <ConfirmDialog
         open={deleting !== null}

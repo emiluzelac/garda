@@ -33,7 +33,18 @@ function scanWithChecks() {
 function drawer(stepId: string): string {
   const { scan } = scanWithChecks();
   return renderToStaticMarkup(
-    <Drawer scan={scan} layout={computeLayout(scan)} target={{ kind: 'step', id: stepId }} playheadMs={scan.durationMs} docked={false} onClose={() => {}} />
+    <Drawer
+      scan={scan}
+      layout={computeLayout(scan)}
+      target={{ kind: 'step', id: stepId }}
+      playheadMs={scan.durationMs}
+      docked={false}
+      onClose={() => {}}
+      accepted={new Map()}
+      canDecide={false}
+      onAccept={async () => {}}
+      onReopen={async () => {}}
+    />
   );
 }
 

@@ -141,6 +141,11 @@ export interface ScanSummary {
   durationMs: number;
   status: ScanStatus;
   findingCounts: Record<Severity, number>;
+  /**
+   * How many of those findings are accepted (see core/accepted.ts), so open = found - accepted.
+   * A server fills it in; absent means none are known to be accepted.
+   */
+  acceptedCounts?: Record<Severity, number>;
   checkCounts: Record<CheckStatus, number>;
 }
 
@@ -152,15 +157,6 @@ export interface AgentTokenSummary {
   createdAtIso: string;
   lastSeenIso: string | null;
   lastHostname: string | null;
-}
-
-export type TriageStatus = 'open' | 'investigating' | 'resolved' | 'accepted';
-
-export interface FindingUserState {
-  bookmarked: boolean;
-  triageStatus: TriageStatus;
-  note: string;
-  updatedAtIso: string;
 }
 
 /** Incremental updates a running scan emits, in order. */

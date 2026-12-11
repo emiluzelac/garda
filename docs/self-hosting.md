@@ -165,6 +165,7 @@ Everything the server keeps is in one directory (`GARDA_DATA_DIR`):
 | `session.key`     | The key that signs session cookies, made on first start                                                                                                                                                                                  |
 | `scans/<id>.json` | One file per scan, in the format [Scan files](scan-files.md) describes                                                                                                                                                                   |
 | `index.json`      | The scan list. Garda rebuilds it from `scans/` when it is missing                                                                                                                                                                        |
+| `accepted.json`   | The findings someone accepted, each with what it is about, the reason and the time. See [Accepted findings](reading-a-scan.md#accepted-findings)                                                                                         |
 
 Garda creates the directories with mode `0700` and the files with mode `0600`, and replaces a file
 by writing a new one and renaming it over the old, so a file is never half-written.

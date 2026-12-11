@@ -23,10 +23,10 @@ step by step.
 | Duration      | How long the whole scan took, where it was measured ("measured in this browser", "measured on the server" or "measured by the agent"), and when it started |
 | Steps         | Steps finished out of the total: the requests, lookups and reads, not counting checks. While some are running, it says how many are "in flight"            |
 | Checks passed | Checks passed out of the total, then how many failed and how many were not checked                                                                         |
-| Findings      | The findings so far, and how many there are of each severity                                                                                               |
+| Findings      | The open findings so far, and how many there are of each severity. With accepted findings it says so beside the number: "0 open · 1 accepted"              |
 
-The Findings tile is marked red when there is a critical or high finding, amber when the worst is
-medium or low, and green when the playhead is at the end of a scan that found nothing. The Checks
+The Findings tile is marked red when there is an open critical or high finding, amber when the worst is
+medium or low, and green when the playhead is at the end of a scan with nothing open. The Checks
 passed tile takes the Findings tile's color when a check has failed, and turns green at the end of a
 scan in which every check passed.
 
@@ -118,7 +118,8 @@ first.
 ## Findings
 
 The panel numbered 02 lists the findings up to the playhead. Its header says "2 of 5 so far" while
-a replay has not reached them all, and "5 in this scan" once it has. With more than one finding
+a replay has not reached them all, and "5 in this scan" once it has, or "4 open · 1 accepted"
+when some are [accepted](#accepted-findings). With more than one finding
 listed, it adds the order in force. Each card shows:
 
 - The finding's title and its severity.
@@ -137,6 +138,29 @@ On a wide screen the list holds every finding and scrolls on its own. On a small
 first 8, and **Show N more** adds up to 16 at a time. With nothing to list, it says "Nothing found.
 Every check that ran is in the trace." or, early in a replay, "None yet at this point in the
 replay."
+
+### Accepted findings
+
+Some findings are true and you decide to live with them: a build machine without disk encryption,
+a header a site cannot send. Accept such a finding and it stops counting as open, here and in every
+other scan of the same thing, while staying on record with your reason.
+
+Open the finding and choose **Accept this finding** in the drawer, under **Decision**. Garda asks
+why it is acceptable and keeps your answer (3 to 500 characters) with the time. A scan that is
+still running has no Decision section; wait for it to end.
+
+From then on:
+
+- The finding leaves the open list and its count. The first chip reads **Open**, and an
+  **Accepted** chip lists the accepted findings, each with its reason. They are still marks in the
+  trace and on the playback bar: the scan found them.
+- The next scan of the same machine, site, repository, file or package finds it again and it is
+  accepted from the start. Garda knows it by its category, title, target and reference.
+- When its severity changes, it is a different finding and is open again.
+- **Reopen** in the drawer takes the decision back.
+
+On a Garda server the decisions are the server's, so everyone who signs in sees them. In the
+browser build they are kept in this browser, with its scans.
 
 ### Order
 
@@ -242,12 +266,15 @@ it lights its path in the trace. A filter stays when you switch tabs.
 The drawer shows one finding or one step. It opens from a mark in the trace, a finding card, an
 activity entry or a check, and the trace lights the path to what it shows.
 
-**A finding** has its severity and a CONFIRMED or LIKELY badge, its title, and these sections,
+**A finding** has its severity and a CONFIRMED or LIKELY badge (and ACCEPTED when it is), its title, and these sections,
 each when it has something to say:
 
 - **What it is**: the problem, in a few sentences.
 - **Evidence**: what Garda saw, as it saw it.
 - **How to fix it**.
+- **Decision**, on a scan that has ended: accept the finding with a reason. Once accepted the
+  section is named **Accepted** and shows the reason, when it was accepted, and **Reopen**. See
+  [Accepted findings](#accepted-findings).
 - **Details**: the target, the category, the reference (a link to the advisory or the source), the
   CVSS version, score and vector, and when it was found.
 - **How Garda got here**: every step from the start of the scan down to this finding, each with

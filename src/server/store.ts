@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { type AcceptedFinding, acceptedCounts, cleanReason, makeAccepted, MAX_ACCEPTED, MAX_REASON, MIN_REASON, sanitizeAccepted } from '../core/accepted.ts';
 import { sanitizeScanRecord } from '../core/events.ts';
 import { addressKey, runOrder } from '../core/routes.ts';
 import { type AgentTokenSummary, type InventoryEntry, type ScanRecord, type ScanSummary, summarizeScan } from '../core/types.ts';
@@ -12,6 +13,7 @@ import { type AgentTokenSummary, type InventoryEntry, type ScanRecord, type Scan
  *   session.key      the key that signs session cookies (made on first start, 0600)
  *   scans/<id>.json  one file per scan
  *   index.json       the scan list, rebuilt from scans/ when missing
+ *   accepted.json    findings someone accepted, each with its reason
  */
 
 interface StoredAgentToken extends AgentTokenSummary {
@@ -73,6 +75,7 @@ export class Store {
   private readonly scansDir: string;
   private index: IndexEntry[] | null = null;
   private workspace: Workspace | null = null;
+  private accepted: AcceptedFinding[] | null = null;
   private chain: Promise<unknown> = Promise.resolve();
   /** The last arrival time given out, so two scans saved in one millisecond still arrive in order. */
   private lastArrival = 0;
@@ -94,6 +97,7 @@ export class Store {
   async init(): Promise<void> {
     await fs.mkdir(this.scansDir, { recursive: true, mode: 0o700 });
     await this.loadWorkspace();
+    await this.loadAccepted();
     await this.loadIndex();
   }
 
@@ -236,7 +240,7 @@ export class Store {
         const scan = sanitizeScanRecord(JSON.parse(await fs.readFile(file, 'utf8')));
         // The file's last write is the best record of when the scan arrived.
         const savedAt = (await fs.stat(file)).mtime.toISOString();
-        entries.push({ ...summarizeScan(scan), hasInventory: Boolean(scan.inventory?.length), savedAt });
+        entries.push({ ...summarizeScan(scan), acceptedCounts: acceptedCounts(scan, await this.loadAccepted()), hasInventory: Boolean(scan.inventory?.length), savedAt });
       } catch {
         // an unreadable file is left alone, not listed
       }
@@ -266,14 +270,15 @@ export class Store {
       // A scan saved again (renamed, or an agent's final record) keeps the time it first arrived.
       this.lastArrival = Math.max(Date.now(), this.lastArrival + 1);
       const savedAt = index.find((e) => e.id === scan.id)?.savedAt ?? new Date(this.lastArrival).toISOString();
-      const entry: IndexEntry = { ...summarizeScan(scan), hasInventory: Boolean(scan.inventory?.length), savedAt };
+      const summary: ScanSummary = { ...summarizeScan(scan), acceptedCounts: acceptedCounts(scan, await this.loadAccepted()) };
+      const entry: IndexEntry = { ...summary, hasInventory: Boolean(scan.inventory?.length), savedAt };
       let next = [entry, ...index.filter((e) => e.id !== scan.id)].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
       const pruned = new Set(pruneOrder(next, this.maxScans, scan.id));
       for (const id of pruned) await fs.rm(this.scanFile(id), { force: true });
       if (pruned.size) next = next.filter((e) => !pruned.has(e.id));
       this.index = next;
       await this.writeAtomic(path.join(this.dataDir, 'index.json'), JSON.stringify(next));
-      return summarizeScan(scan);
+      return summary;
     });
   }
 
@@ -285,6 +290,78 @@ export class Store {
       this.index = index.filter((e) => e.id !== id);
       await this.writeAtomic(path.join(this.dataDir, 'index.json'), JSON.stringify(this.index));
       return true;
+    });
+  }
+
+  // --- accepted findings ---------------------------------------------------------------------
+
+  private async loadAccepted(): Promise<AcceptedFinding[]> {
+    if (this.accepted) return this.accepted;
+    try {
+      this.accepted = sanitizeAccepted(JSON.parse(await fs.readFile(path.join(this.dataDir, 'accepted.json'), 'utf8')));
+    } catch {
+      this.accepted = [];
+    }
+    return this.accepted;
+  }
+
+  /** Every accepted finding, the newest decision first. */
+  async listAccepted(): Promise<AcceptedFinding[]> {
+    return [...(await this.loadAccepted())];
+  }
+
+  /**
+   * Counts again for every stored scan of one address, after a decision about it changed.
+   * Returns the summaries that changed, for the open pages.
+   */
+  private async recount(address: string): Promise<ScanSummary[]> {
+    const index = await this.loadIndex();
+    const accepted = await this.loadAccepted();
+    const changed: ScanSummary[] = [];
+    for (const entry of index) {
+      if (addressKey(entry) !== address) continue;
+      const scan = await this.getScan(entry.id);
+      if (!scan) continue;
+      const counts = acceptedCounts(scan, accepted);
+      const before = entry.acceptedCounts;
+      if (before && before.critical === counts.critical && before.high === counts.high && before.medium === counts.medium && before.low === counts.low) continue;
+      entry.acceptedCounts = counts;
+      const { hasInventory: _h, savedAt: _s, ...summary } = entry;
+      changed.push(summary);
+    }
+    if (changed.length) await this.writeAtomic(path.join(this.dataDir, 'index.json'), JSON.stringify(index));
+    return changed;
+  }
+
+  /**
+   * Records that a finding of a finished scan is accepted, and why. The decision holds for the
+   * same finding in every scan of the same thing, earlier and later.
+   */
+  acceptFinding(scan: ScanRecord, findingId: string, rawReason: unknown): Promise<{ accepted: AcceptedFinding; changed: ScanSummary[] }> {
+    return this.locked(async () => {
+      const finding = scan.findings.find((f) => f.id === findingId);
+      if (!finding) throw new LimitError('That scan has no such finding.', 409);
+      const reason = cleanReason(rawReason);
+      if (!reason) throw new LimitError(`Say why it is acceptable, in ${MIN_REASON} to ${MAX_REASON} characters.`, 409);
+      const list = await this.loadAccepted();
+      const entry = makeAccepted(scan, finding, reason);
+      const rest = list.filter((a) => a.key !== entry.key);
+      if (rest.length >= MAX_ACCEPTED) throw new LimitError(`There are ${MAX_ACCEPTED} accepted findings already. Reopen some first.`, 409);
+      this.accepted = [entry, ...rest];
+      await this.writeAtomic(path.join(this.dataDir, 'accepted.json'), JSON.stringify(this.accepted, null, 2));
+      return { accepted: entry, changed: await this.recount(entry.address) };
+    });
+  }
+
+  /** Takes a decision back: the finding is open again wherever it is found. */
+  reopenFinding(key: string): Promise<{ reopened: boolean; changed: ScanSummary[] }> {
+    return this.locked(async () => {
+      const list = await this.loadAccepted();
+      const entry = list.find((a) => a.key === key);
+      if (!entry) return { reopened: false, changed: [] };
+      this.accepted = list.filter((a) => a !== entry);
+      await this.writeAtomic(path.join(this.dataDir, 'accepted.json'), JSON.stringify(this.accepted, null, 2));
+      return { reopened: true, changed: await this.recount(entry.address) };
     });
   }
 

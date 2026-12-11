@@ -273,3 +273,64 @@ test('with GARDA_ALLOWED_HOSTS, Website and Domain scans of other sites are refu
   const list = (await (await fetch(`${base}/api/scans`, { headers: { cookie } })).json()) as { scans: unknown[] };
   assert.deepEqual(list.scans, [], 'nothing started');
 });
+
+test('a finding is accepted with a reason, counted apart in the scan list, and reopened', async (t) => {
+  const { garda, base } = await start(config(await tempDir(t)));
+  t.after(() => garda.close());
+  const cookie = await signIn(base);
+  const events: ScanEvent[] = [];
+  const rec = new ScanRecorder({
+    id: 'agent-accept-test',
+    sourceType: 'agent',
+    sourceTarget: 'build-01',
+    ranOn: 'agent',
+    stages: [stage(0, 'Scope', '')],
+    title: 'build-01',
+    onEvent: (e) => events.push(e),
+  });
+  const step = rec.step({ parent: null, stage: 0, kind: 'host', label: 'Disks' });
+  rec.finding(step, {
+    title: 'No disk encryption found',
+    severity: 'low',
+    category: 'Disk',
+    description: '',
+    evidence: '',
+    remediation: '',
+    target: 'build-01',
+    confidence: 'confirmed',
+  });
+  rec.end(step, 'finding');
+  const record = { ...rec.finish(), id: 'agent-accept1234' };
+  await garda.store.saveScan(record);
+  const findingId = record.findings[0].id;
+  const headers = { cookie };
+  const del = async (body: unknown) => {
+    const res = await fetch(`${base}/api/accepted`, { method: 'DELETE', headers: { 'Content-Type': 'application/json', cookie }, body: JSON.stringify(body) });
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  const listed = async () => (await (await fetch(`${base}/api/scans`, { headers })).json()) as { scans: { findingCounts: { low: number }; acceptedCounts?: { low: number } }[] };
+
+  assert.equal((await post(base, '/api/accepted', { scanId: record.id, findingId, reason: 'A reason.' })).status, 401, 'signed out');
+  assert.equal((await post(base, '/api/accepted', { scanId: 'agent-nope1234', findingId, reason: 'A reason.' }, headers)).status, 404);
+  assert.equal((await post(base, '/api/accepted', { scanId: record.id, findingId: 'nope', reason: 'A reason.' }, headers)).status, 404);
+  assert.equal((await post(base, '/api/accepted', { scanId: record.id, findingId, reason: ' ' }, headers)).status, 400);
+  assert.equal((await post(base, '/api/accepted', { scanId: record.id, findingId, reason: 'A reason.' }, { ...headers, origin: 'https://elsewhere.example' })).status, 403);
+
+  const done = await post(base, '/api/accepted', { scanId: record.id, findingId, reason: 'Nothing sensitive is kept on this machine.' }, headers);
+  assert.equal(done.status, 201);
+  const accepted = done.body.accepted as { key: string; reason: string; severity: string };
+  assert.equal(accepted.reason, 'Nothing sensitive is kept on this machine.');
+  assert.equal(accepted.severity, 'low');
+  const list = (await (await fetch(`${base}/api/accepted`, { headers })).json()) as { accepted: { key: string }[] };
+  assert.deepEqual(
+    list.accepted.map((a) => a.key),
+    [accepted.key]
+  );
+  const scans = (await listed()).scans;
+  assert.equal(scans[0].findingCounts.low, 1, 'still found');
+  assert.equal(scans[0].acceptedCounts?.low, 1, 'and accepted');
+
+  assert.deepEqual((await del({ key: accepted.key })).body, { reopened: true });
+  assert.deepEqual((await del({ key: accepted.key })).body, { reopened: false });
+  assert.equal((await listed()).scans[0].acceptedCounts?.low, 0);
+});

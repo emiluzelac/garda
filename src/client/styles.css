@@ -242,6 +242,11 @@
   color: var(--g-sev-low);
 }
 
+.g-sev-acc {
+  margin-left: auto;
+  color: var(--g-ink-2);
+}
+
 /* ================= panels ================= */
 .g-panel {
   --cut: 16px;
@@ -833,6 +838,13 @@
   padding: 0 var(--g-sp-1h);
   gap: var(--g-sp-1);
 }
+/* The Accepted chip is a sixth one: it goes to a line of its own rather than off the edge. */
+.g-filters[data-accepted] {
+  flex-wrap: wrap;
+}
+.g-filters .g-chip-acc {
+  flex: none;
+}
 @container (max-width: 379px) {
   .g-chip-w {
     position: absolute;
@@ -842,7 +854,7 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  .g-filters .g-chip {
+  .g-filters .g-chip:not(.g-chip-acc) {
     flex: 1 1 0;
     justify-content: center;
   }
@@ -965,6 +977,18 @@
 }
 .g-row-m .g-likely {
   color: var(--g-watch-ink);
+}
+/* an accepted finding: still listed, with its reason, and quieter than an open one */
+.g-row[data-accepted] .g-row-t,
+.g-row[data-accepted] .g-badge {
+  opacity: 0.62;
+}
+.g-row-why {
+  grid-column: 1 / -1;
+  font-size: var(--g-fs-2xs);
+  line-height: var(--g-lh-snug);
+  color: var(--g-ink-2);
+  overflow-wrap: anywhere;
 }
 .g-note {
   margin: 0;
@@ -1500,6 +1524,30 @@
   background: var(--g-bg);
   border: 1px solid var(--g-line);
   border-radius: var(--g-r);
+}
+.g-decide-f {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g-sp-2);
+}
+.g-decide-l {
+  font-size: var(--g-fs-sm);
+  color: var(--g-ink);
+}
+.g-textarea {
+  height: auto;
+  min-height: calc(var(--g-ctl) * 2);
+  padding: var(--g-sp-2) var(--g-sp-3);
+  line-height: var(--g-lh-body);
+  resize: vertical;
+}
+.g-decide-b {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--g-sp-2);
+}
+.g-drawer .g-decide-why {
+  color: var(--g-ink);
 }
 .g-dl {
   margin: 0;

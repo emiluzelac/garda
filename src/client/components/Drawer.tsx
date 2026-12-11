@@ -1,4 +1,5 @@
-import { type MouseEvent, useEffect, useId, useRef } from 'react';
+import { type FormEvent, type MouseEvent, useEffect, useId, useRef, useState } from 'react';
+import { type AcceptedFinding, MAX_REASON, MIN_REASON } from '../../core/accepted.ts';
 import type { Finding, ScanRecord, Step } from '../../core/types.ts';
 import { CheckBadge, SeverityBadge, StateBadge } from '../icons.tsx';
 import { KIND_COLOR } from '../palette.ts';
@@ -17,6 +18,139 @@ interface DrawerProps {
   /** Beside the trace on a wide screen: not modal, below the top bar. */
   docked: boolean;
   onClose: () => void;
+  /** The accepted findings of this scan, by finding id. */
+  accepted: ReadonlyMap<string, AcceptedFinding>;
+  /** False while the scan is running or not stored: there is nothing yet for a decision to hold on to. */
+  canDecide: boolean;
+  onAccept: (findingId: string, reason: string) => Promise<void>;
+  onReopen: (key: string) => Promise<void>;
+}
+
+interface DecisionProps {
+  finding: Finding;
+  accepted: AcceptedFinding | null;
+  canDecide: boolean;
+  onAccept: (findingId: string, reason: string) => Promise<void>;
+  onReopen: (key: string) => Promise<void>;
+}
+
+/**
+ * Accepting a finding: a person read it and decided to live with it, and says why. It then stops
+ * counting as open here and in later scans of the same thing, and stays listed with the reason.
+ */
+function Decision({ finding, accepted, canDecide, onAccept, onReopen }: DecisionProps) {
+  const [writing, setWriting] = useState(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const fieldId = useId();
+
+  const run = (work: Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    work.then(
+      () => {
+        setBusy(false);
+        setWriting(false);
+        setReason('');
+      },
+      (err: unknown) => {
+        setBusy(false);
+        setError(err instanceof Error ? err.message : 'That did not work.');
+      }
+    );
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (reason.trim().length < MIN_REASON) {
+      setError('Say why it is acceptable.');
+      return;
+    }
+    run(onAccept(finding.id, reason));
+  };
+
+  if (accepted) {
+    return (
+      <section className="g-decide" data-accepted="">
+        <h2>Accepted</h2>
+        <p className="g-decide-why">{accepted.reason}</p>
+        <p className="g-hint">
+          Accepted {new Date(accepted.acceptedAt).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}. It is not
+          counted as open in any scan of this target. It opens again by itself if its severity changes.
+        </p>
+        {error && (
+          <p className="g-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="g-decide-b">
+          <button type="button" className="g-btn" data-size="sm" disabled={busy} onClick={() => run(onReopen(accepted.key))}>
+            Reopen
+          </button>
+        </div>
+      </section>
+    );
+  }
+  if (!canDecide) return null;
+  if (!writing) {
+    return (
+      <section className="g-decide">
+        <h2>Decision</h2>
+        <div className="g-decide-b">
+          <button type="button" className="g-btn" data-size="sm" onClick={() => setWriting(true)}>
+            Accept this finding
+          </button>
+        </div>
+      </section>
+    );
+  }
+  return (
+    <section className="g-decide">
+      <h2>Decision</h2>
+      <form className="g-decide-f" onSubmit={submit}>
+        <label className="g-decide-l" htmlFor={fieldId}>
+          Why is this acceptable?
+        </label>
+        <textarea
+          id={fieldId}
+          className="g-input g-textarea"
+          rows={3}
+          maxLength={MAX_REASON}
+          required
+          autoFocus
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          aria-describedby={`${fieldId}-n`}
+        />
+        <p id={`${fieldId}-n`} className="g-hint">
+          The reason is kept and shown with the finding. Later scans of this target keep it accepted until its severity changes or you reopen it.
+        </p>
+        {error && (
+          <p className="g-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="g-decide-b">
+          <button type="submit" className="g-btn" data-size="sm" data-primary="" disabled={busy}>
+            Accept
+          </button>
+          <button
+            type="button"
+            className="g-btn"
+            data-size="sm"
+            data-quiet=""
+            disabled={busy}
+            onClick={() => {
+              setWriting(false);
+              setError(null);
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    </section>
+  );
 }
 
 /** The steps from the scan's start down to this one: how Garda got there. */
@@ -59,13 +193,14 @@ function Chain({ scan, stepId }: { scan: ScanRecord; stepId: string }) {
   );
 }
 
-function FindingBody({ scan, finding, titleId }: { scan: ScanRecord; finding: Finding; titleId: string }) {
+function FindingBody({ scan, finding, titleId, decision }: { scan: ScanRecord; finding: Finding; titleId: string; decision: Omit<DecisionProps, 'finding'> }) {
   return (
     <>
       <div className="g-drawer-h">
         <div className="g-drawer-tags">
           <SeverityBadge severity={finding.severity} />
           {finding.confidence === 'likely' ? <StateBadge state="watch" word="LIKELY" /> : <StateBadge state="ok" word="CONFIRMED" />}
+          {decision.accepted && <StateBadge state="nodata" word="ACCEPTED" />}
         </div>
       </div>
       <h1 id={titleId} className="g-drawer-title">
@@ -93,6 +228,7 @@ function FindingBody({ scan, finding, titleId }: { scan: ScanRecord; finding: Fi
           </p>
         </section>
       )}
+      <Decision key={finding.id} finding={finding} {...decision} />
       <section>
         <h2>Details</h2>
         <dl className="g-dl">
@@ -213,7 +349,7 @@ function StepBody({ scan, layout, step, playheadMs, titleId }: { scan: ScanRecor
  * Elsewhere it is modal. Escape and the close button close it either way; a click outside closes
  * the modal one.
  */
-export function Drawer({ scan, layout, target, playheadMs, docked, onClose }: DrawerProps) {
+export function Drawer({ scan, layout, target, playheadMs, docked, onClose, accepted, canDecide, onAccept, onReopen }: DrawerProps) {
   const ref = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
   const finding = target?.kind === 'finding' ? scan?.findings.find((f) => f.id === target.id) : undefined;
@@ -261,7 +397,9 @@ export function Drawer({ scan, layout, target, playheadMs, docked, onClose }: Dr
     >
       <div className="g-drawer-in">
         <CloseButton autoFocus />
-        {scan && finding && <FindingBody scan={scan} finding={finding} titleId={titleId} />}
+        {scan && finding && (
+          <FindingBody scan={scan} finding={finding} titleId={titleId} decision={{ accepted: accepted.get(finding.id) ?? null, canDecide, onAccept, onReopen }} />
+        )}
         {scan && step && <StepBody scan={scan} layout={layout} step={step} playheadMs={playheadMs} titleId={titleId} />}
       </div>
     </dialog>

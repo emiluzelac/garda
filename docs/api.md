@@ -92,6 +92,9 @@ Every error is a JSON object with one sentence in it:
 | `POST`   | `/api/scans/import`            | Yes                 | Saves a scan file                              |
 | `POST`   | `/api/scans/<id>/cancel`       | Yes                 | Stops a running scan                           |
 | `DELETE` | `/api/scans/<id>`              | Yes                 | Deletes a saved scan                           |
+| `GET`    | `/api/accepted`                | Yes                 | Lists accepted findings                        |
+| `POST`   | `/api/accepted`                | Yes                 | Accepts a finding, with a reason               |
+| `DELETE` | `/api/accepted`                | Yes                 | Reopens an accepted finding                    |
 | `GET`    | `/api/packages/search`         | Yes                 | Package names as you type                      |
 | `GET`    | `/api/inventory`               | Yes                 | How many package versions earlier scans found  |
 | `GET`    | `/api/agents`                  | Yes                 | Lists agent tokens                             |
@@ -155,6 +158,7 @@ as it ends, and is in `scans` once its record is written.
       "durationMs": 611.42,
       "status": "finished",
       "findingCounts": { "critical": 0, "high": 0, "medium": 0, "low": 1 },
+      "acceptedCounts": { "critical": 0, "high": 0, "medium": 0, "low": 0 },
       "checkCounts": { "passed": 23, "failed": 1, "not-checked": 1 }
     }
   ],
@@ -164,8 +168,11 @@ as it ends, and is in `scans` once its record is written.
 
 Each entry holds the scan record's `id`, `title`, `sourceType`, `sourceTarget`, `ranOn`,
 `startedAt`, `durationMs` and `status`, described on [Scan files](scan-files.md), with
-`findingCounts` by severity and `checkCounts` by status in place of the lists. A scan that has
-just ended is listed while its record is being written, as well as after.
+`findingCounts` by severity and `checkCounts` by status in place of the lists. `acceptedCounts`
+says how many of those findings are [accepted](#accepted-findings), so the open ones are
+`findingCounts` less `acceptedCounts`; a scan listed while it is still being written has no
+`acceptedCounts` yet. A scan that has just ended is listed while its record is being written, as
+well as after.
 
 **`GET /api/scans/<id>`** answers `{"scan": <scan record>}`, the same record a download holds. For
 a running scan, machine scans included, it is the record so far, with `status` `running`. A scan
@@ -264,6 +271,47 @@ steps. For an id that is not running, a scan that has already ended included, it
 
 **`DELETE /api/scans/<id>`** deletes a saved scan and answers `{"deleted": true}`, or
 `{"deleted": false}` when there is no saved scan with that id.
+
+### Accepted findings
+
+A finding someone has read and decided to live with is accepted, with the reason. The decision
+belongs to what was scanned, not to one scan: the same finding in an earlier or later scan of the
+same machine, site, repository, file or package is accepted too. Two findings are the same when
+their category, title, target and reference match, whatever their ids. An accepted finding whose
+severity has changed is open again.
+
+**`GET /api/accepted`** lists every accepted finding, the newest decision first:
+
+```json
+{
+  "accepted": [
+    {
+      "key": "/machine/build-01\ndisk\nno disk encryption found\nbuild-01\n",
+      "address": "/machine/build-01",
+      "title": "No disk encryption found",
+      "severity": "low",
+      "category": "Disk",
+      "target": "build-01",
+      "reason": "A build machine in a locked room; nothing is kept on it.",
+      "acceptedAt": "2026-12-11T09:02:11.530Z"
+    }
+  ]
+}
+```
+
+`referenceId` is there when the finding has one.
+
+**`POST /api/accepted`** with `{"scanId": "...", "findingId": "...", "reason": "..."}` accepts one
+finding of a saved scan and answers 201 with `{"accepted": {...}}`. The reason is required: 3 to
+500 characters, stored as one line. An unknown scan or finding answers 404, a missing or too short
+reason 400, and a scan that is still running or being written 409. Accepting the same finding
+again replaces the reason and the time. Garda keeps 2,000 accepted findings; one more answers 409.
+
+**`DELETE /api/accepted`** with `{"key": "..."}` reopens it and answers `{"reopened": true}`, or
+`{"reopened": false}` when no accepted finding has that key.
+
+Both send `accepted-changed` to the open pages, and a `scan-saved` for every saved scan whose
+`acceptedCounts` changed.
 
 ### Package search and inventory
 
@@ -377,13 +425,14 @@ The server sends JSON text messages and reads nothing from the client; a client 
 4,096 bytes closes the connection. It pings every 30 seconds and drops a client that has not
 answered the previous ping.
 
-| `type`           | Fields                          | Sent                                                                                                                      |
-| ---------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `hello`          | `running`: scan records         | First, with every scan in progress as far as it has got                                                                   |
-| `scan-events`    | `scanId`, `events`: scan events | While a scan runs: every 50 ms for a scan on this server; for a machine scan, when its agent opens it and with each batch |
-| `scan-saved`     | `summary`: the scan's summary   | When a scan finishes or fails and is saved, and when a scan is imported                                                   |
-| `scan-deleted`   | `scanId`                        | When a scan is deleted                                                                                                    |
-| `agents-changed` | none                            | When a token is made or revoked, or an agent opens a scan                                                                 |
+| `type`             | Fields                          | Sent                                                                                                                      |
+| ------------------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `hello`            | `running`: scan records         | First, with every scan in progress as far as it has got                                                                   |
+| `scan-events`      | `scanId`, `events`: scan events | While a scan runs: every 50 ms for a scan on this server; for a machine scan, when its agent opens it and with each batch |
+| `scan-saved`       | `summary`: the scan's summary   | When a scan finishes or fails and is saved, when a scan is imported, and when its accepted count changes                  |
+| `scan-deleted`     | `scanId`                        | When a scan is deleted                                                                                                    |
+| `agents-changed`   | none                            | When a token is made or revoked, or an agent opens a scan                                                                 |
+| `accepted-changed` | none                            | When a finding is accepted or reopened                                                                                    |
 
 ```json
 {

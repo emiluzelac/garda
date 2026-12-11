@@ -4,6 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { cleanReason, MAX_REASON, MIN_REASON } from '../core/accepted.ts';
 import { ScanValidationError, sanitizeScanRecord } from '../core/events.ts';
 import { parseScanRequest, runPortableScan } from '../core/requests.ts';
 import { searchPackages } from '../core/packageSearch.ts';
@@ -351,6 +352,63 @@ export async function createServer(config: ServerConfig): Promise<GardaServer> {
       const deleted = isScanId(id) ? await store.deleteScan(id) : false;
       if (deleted) jobs.broadcast({ type: 'scan-deleted', scanId: id });
       res.json({ deleted });
+    })
+  );
+
+  // --- accepted findings -------------------------------------------------------------------
+
+  app.get(
+    '/api/accepted',
+    authed,
+    asyncRoute(async (_req, res) => {
+      res.json({ accepted: await store.listAccepted() });
+    })
+  );
+
+  app.post(
+    '/api/accepted',
+    authed,
+    sameOrigin,
+    smallJson,
+    asyncRoute(async (req, res) => {
+      const body = (req.body ?? {}) as { scanId?: unknown; findingId?: unknown; reason?: unknown };
+      const scanId = typeof body.scanId === 'string' ? body.scanId : '';
+      if (jobs.get(scanId)) {
+        res.status(409).json({ error: 'That scan has not been saved yet. Accept a finding once the scan has ended.' });
+        return;
+      }
+      const scan = isScanId(scanId) ? await store.getScan(scanId) : null;
+      if (!scan) {
+        res.status(404).json({ error: 'No scan with that id.' });
+        return;
+      }
+      const findingId = typeof body.findingId === 'string' ? body.findingId : '';
+      if (!scan.findings.some((f) => f.id === findingId)) {
+        res.status(404).json({ error: 'That scan has no such finding.' });
+        return;
+      }
+      if (!cleanReason(body.reason)) {
+        res.status(400).json({ error: `Say why it is acceptable, in ${MIN_REASON} to ${MAX_REASON} characters.` });
+        return;
+      }
+      const { accepted, changed } = await store.acceptFinding(scan, findingId, body.reason);
+      for (const summary of changed) jobs.broadcast({ type: 'scan-saved', summary });
+      jobs.broadcast({ type: 'accepted-changed' });
+      res.status(201).json({ accepted });
+    })
+  );
+
+  app.delete(
+    '/api/accepted',
+    authed,
+    sameOrigin,
+    smallJson,
+    asyncRoute(async (req, res) => {
+      const key = typeof (req.body as { key?: unknown } | undefined)?.key === 'string' ? (req.body as { key: string }).key : '';
+      const { reopened, changed } = await store.reopenFinding(key);
+      for (const summary of changed) jobs.broadcast({ type: 'scan-saved', summary });
+      if (reopened) jobs.broadcast({ type: 'accepted-changed' });
+      res.json({ reopened });
     })
   );
 

@@ -349,3 +349,46 @@ test('a damaged workspace file starts a fresh workspace instead of crashing', as
   await store.init();
   assert.deepEqual(await store.getWorkspace(), { passcodeHash: null, sessionGeneration: 1, agentTokens: [] });
 });
+
+test('an accepted finding is kept with its reason, counted in every scan of the same thing, and survives a restart', async (t) => {
+  const store = await freshStore(t);
+  const first = scan('dep-aaaa1111', '2026-12-10T10:00:00.000Z');
+  await store.saveScan(first);
+  assert.deepEqual((await store.listScans())[0].acceptedCounts, { critical: 0, high: 0, medium: 0, low: 0 });
+
+  const { accepted, changed } = await store.acceptFinding(first, 'f1', '  Not reachable\nfrom outside. ');
+  assert.equal(accepted.reason, 'Not reachable from outside.');
+  assert.deepEqual(
+    changed.map((s) => [s.id, s.acceptedCounts?.high]),
+    [['dep-aaaa1111', 1]]
+  );
+
+  // The next scan of the same file finds it again, under another id: accepted from the start.
+  const next = scan('dep-bbbb2222', '2026-12-11T10:00:00.000Z');
+  next.findings[0].id = 'f-again';
+  assert.equal((await store.saveScan(next)).acceptedCounts?.high, 1);
+  // The same finding grown worse is open again.
+  const worse = scan('dep-cccc3333', '2026-12-12T10:00:00.000Z');
+  worse.findings[0].severity = 'critical';
+  assert.deepEqual((await store.saveScan(worse)).acceptedCounts, { critical: 0, high: 0, medium: 0, low: 0 });
+
+  const reopened = new Store(store.dataDir);
+  await reopened.init();
+  assert.equal((await reopened.listAccepted()).length, 1);
+  assert.equal((await fs.stat(path.join(store.dataDir, 'accepted.json'))).mode & 0o777, 0o600);
+
+  const back = await reopened.reopenFinding(accepted.key);
+  assert.equal(back.reopened, true);
+  assert.deepEqual(back.changed.map((s) => s.id).sort(), ['dep-aaaa1111', 'dep-bbbb2222']);
+  assert.deepEqual(await reopened.listAccepted(), []);
+  assert.equal((await reopened.reopenFinding(accepted.key)).reopened, false);
+});
+
+test('accepting needs a real finding and a reason', async (t) => {
+  const store = await freshStore(t);
+  const record = scan('dep-aaaa1111', '2026-12-10T10:00:00.000Z');
+  await store.saveScan(record);
+  await assert.rejects(store.acceptFinding(record, 'nope', 'A reason.'), LimitError);
+  await assert.rejects(store.acceptFinding(record, 'f1', ' x '), LimitError);
+  assert.deepEqual(await store.listAccepted(), []);
+});
