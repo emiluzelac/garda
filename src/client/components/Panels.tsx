@@ -5,7 +5,7 @@ import type { Playback } from '../hooks.ts';
 import { CheckBadge, SEVERITY_WORD, SeverityBadge, SeverityIcon, type State, StateIcon } from '../icons.tsx';
 import { KIND_COLOR, SEVERITY_COLOR } from '../palette.ts';
 import { Rich } from '../text.tsx';
-import { type ActivityItem, formatClock, formatMs, KIND_LABEL, type Snapshot, SPEEDS, speedLabel } from '../timeline.ts';
+import { type ActivityItem, formatClock, formatMs, KIND_LABEL, type Snapshot, SPEEDS, speedLabel, trackTicks } from '../timeline.ts';
 
 const RAN_ON_WORD = { server: 'on the server', agent: 'by the agent', browser: 'in this browser' } as const;
 
@@ -451,6 +451,7 @@ const SPEED_SHORT: Record<number, string> = { 1: 'Real', 0.25: '1/4', 0.1: '1/10
 export function PlaybackBar({ scan, playback }: { scan: ScanRecord; playback: Playback }) {
   const { playhead, playing, following, speed } = playback;
   const duration = Math.max(1, scan.durationMs);
+  const ticks = useMemo(() => trackTicks(scan.findings, duration), [scan.findings, duration]);
   const live = scan.status === 'running';
   // Following a running scan counts as playing: the button pauses it.
   const moving = playing || following;
@@ -501,14 +502,8 @@ export function PlaybackBar({ scan, playback }: { scan: ScanRecord; playback: Pl
         </div>
         <div className="g-track">
           <span className="g-ticks" aria-hidden="true">
-            {scan.findings.map((f) => (
-              <span
-                key={f.id}
-                className="g-tick"
-                data-sev={f.severity}
-                data-past={f.atMs <= playhead || undefined}
-                style={{ left: `${Math.min(100, (f.atMs / duration) * 100)}%` }}
-              />
+            {ticks.map((t) => (
+              <span key={t.left} className="g-tick" data-sev={t.severity} data-past={t.atMs <= playhead || undefined} style={{ left: `${t.left}%` }} />
             ))}
           </span>
           <input

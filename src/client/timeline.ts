@@ -209,6 +209,40 @@ export function activityAt(scan: ScanRecord, playheadMs: number, limit: number):
 }
 
 /** Replay speeds, as fractions of real time. */
+/** One mark on the replay track: every finding that lands on the same spot, drawn once. */
+export interface TrackTick {
+  /** Position along the track, 0 to 100. */
+  left: number;
+  /** The worst severity among the findings at this spot. */
+  severity: Severity;
+  /** When the first of them was found; the mark lights up once the playhead reaches it. */
+  atMs: number;
+  count: number;
+}
+
+/**
+ * Findings as marks on the replay track. Findings that fall within the same two-thousandth of
+ * the track share one mark, colored by the worst of them: hundreds of findings from one lockfile
+ * arrive in the same instant, and one mark each stacked their glows into a blob above the track.
+ */
+export function trackTicks(findings: Finding[], durationMs: number): TrackTick[] {
+  const SLOTS = 2000;
+  const rank = (s: Severity) => ['critical', 'high', 'medium', 'low'].indexOf(s);
+  const bySlot = new Map<number, TrackTick>();
+  for (const f of findings) {
+    const share = durationMs > 0 ? Math.min(1, Math.max(0, f.atMs / durationMs)) : 0;
+    const slot = Math.round(share * SLOTS);
+    const tick = bySlot.get(slot);
+    if (!tick) bySlot.set(slot, { left: (slot / SLOTS) * 100, severity: f.severity, atMs: f.atMs, count: 1 });
+    else {
+      tick.count += 1;
+      tick.atMs = Math.min(tick.atMs, f.atMs);
+      if (rank(f.severity) < rank(tick.severity)) tick.severity = f.severity;
+    }
+  }
+  return [...bySlot.values()].sort((a, b) => a.left - b.left);
+}
+
 export const SPEEDS = [1, 0.25, 0.1, 0.025, 0.01] as const;
 
 /** The speed that makes a replay last closest to about twelve seconds, never faster than real time. */

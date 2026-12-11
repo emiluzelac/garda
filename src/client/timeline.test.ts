@@ -1,7 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Check, Finding, ScanRecord, Severity, Step } from '../core/types.ts';
-import { activityAt, computeLayout, defaultSpeed, findingsAt, formatClock, formatMs, KIND_LABEL, snapshotAt, SPEEDS, speedLabel, stepStatusAt, worstSeverity } from './timeline.ts';
+import {
+  activityAt,
+  computeLayout,
+  defaultSpeed,
+  findingsAt,
+  formatClock,
+  formatMs,
+  KIND_LABEL,
+  snapshotAt,
+  SPEEDS,
+  speedLabel,
+  stepStatusAt,
+  trackTicks,
+  worstSeverity,
+} from './timeline.ts';
 
 function step(id: string, parentId: string | null, stage: number, kind: Step['kind'], startMs: number, endMs: number | null, status: Step['status'] = 'ok'): Step {
   return { id, parentId, stage, kind, label: `step ${id}`, startMs, endMs, status };
@@ -347,4 +361,27 @@ test('stepStatusAt: a step a later finding marked reads OK until that finding', 
 
 test('KIND_LABEL names every step kind', () => {
   assert.deepEqual(Object.keys(KIND_LABEL).sort(), ['api', 'check', 'dns', 'host', 'http', 'parse', 'scope', 'tls']);
+});
+
+test('trackTicks: findings at the same spot share one mark with the worst severity and the earliest time', () => {
+  const many = Array.from({ length: 300 }, (_, i) => finding(`m${i}`, 's1', 6200 + (i % 3), i === 150 ? 'critical' : 'low'));
+  const ticks = trackTicks([finding('a', 's1', 100, 'medium'), ...many, finding('z', 's1', 10_700, 'high')], 10_700);
+  assert.equal(ticks.length, 3);
+  assert.deepEqual(
+    ticks.map((t) => [t.severity, t.count]),
+    [
+      ['medium', 1],
+      ['critical', 300],
+      ['high', 1],
+    ]
+  );
+  assert.equal(ticks[1].atMs, 6200);
+  assert.equal(ticks[2].left, 100);
+  assert.ok(ticks[0].left > 0 && ticks[0].left < 2);
+});
+
+test('trackTicks: a scan with no duration puts everything at the start, and never past the end', () => {
+  assert.deepEqual(trackTicks([finding('a', 's1', 5, 'low')], 0), [{ left: 0, severity: 'low', atMs: 5, count: 1 }]);
+  assert.equal(trackTicks([finding('a', 's1', 900, 'low')], 100)[0].left, 100);
+  assert.deepEqual(trackTicks([], 100), []);
 });
